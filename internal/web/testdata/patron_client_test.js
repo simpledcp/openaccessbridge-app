@@ -342,6 +342,107 @@ test("the offer goes over the local audio socket with no STUN or TURN", async ()
   assert.match(pc.remoteDescription.sdp, /fake-answer/);
 });
 
+/* Each feed button is a toggle: tapping the feed that is playing turns it off.
+ * Stopping has to be real on both ends — the phone goes silent AND the appliance
+ * is told to release the peer, or a patron who stopped would still be counted
+ * (and still sent audio) for the rest of the show. */
+test("tapping the playing feed again stops it and releases the peer", async () => {
+  const env = load({ mode: "accessibility" });
+  env.audioSockets()[0].open();
+  env.client.handleAudioFrame({
+    type: "audio_state",
+    playback_available: true,
+    streams: [
+      { stream: "HI", label: "Hearing assistance", available: true },
+      { stream: "VI-N", label: "Audio description", available: true },
+    ],
+  });
+  env.client.chooseStream("HI");
+  const pc = env.peers()[0];
+  pc.fireTrack();
+  assert.strictEqual(env.client.state().selected, "HI");
+  assert.strictEqual(env.els.streampicker.children[0].getAttribute("aria-pressed"), "true");
+
+  env.client.chooseStream("HI");
+  assert.strictEqual(env.client.state().selected, null, "the second tap did not turn the feed off");
+  assert.strictEqual(pc.closed, true, "the browser peer was left open after stopping");
+  assert.strictEqual(env.els.streampicker.children[0].getAttribute("aria-pressed"), "false");
+  const sink = env.els.audiopanel.children.filter(function (c) { return c.tagName === "audio"; })[0];
+  assert.ok(sink, "no audio sink was created");
+  assert.strictEqual(sink.srcObject, null, "the sink still holds the stopped feed's audio");
+  const close = env.audioSockets()[0].sent.filter(function (m) { return m.type === "close"; })[0];
+  assert.ok(close, "the appliance was never told to release the peer");
+  assert.strictEqual(close.stream, "HI");
+  assert.match(env.els.audiostatus.textContent, /choose a feed/i);
+
+  // And it can be turned back on.
+  env.client.chooseStream("HI");
+  assert.strictEqual(env.client.state().selected, "HI");
+  assert.strictEqual(env.peers().length, 2, "re-selecting did not build a fresh peer");
+});
+
+test("tapping the other feed switches rather than stopping", () => {
+  const env = load({ mode: "listen" });
+  env.audioSockets()[0].open();
+  env.client.handleAudioFrame({
+    type: "audio_state",
+    playback_available: true,
+    streams: [
+      { stream: "HI", label: "Hearing assistance", available: true },
+      { stream: "VI-N", label: "Audio description", available: true },
+    ],
+  });
+  env.client.chooseStream("HI");
+  env.client.chooseStream("VI-N");
+  assert.strictEqual(env.client.state().selected, "VI-N");
+  assert.strictEqual(env.peers()[0].closed, true);
+  assert.strictEqual(env.peers().length, 2);
+});
+
+/* An answer still in flight when the patron stops (or switches) belongs to a peer
+ * that is gone. Applying it to the next peer would wedge that peer's negotiation. */
+test("a late answer for a stopped feed is not applied to the next one", async () => {
+  const env = load({ mode: "listen" });
+  env.audioSockets()[0].open();
+  env.client.handleAudioFrame({
+    type: "audio_state",
+    playback_available: true,
+    streams: [
+      { stream: "HI", label: "Hearing assistance", available: true },
+      { stream: "VI-N", label: "Audio description", available: true },
+    ],
+  });
+  env.client.chooseStream("HI");
+  env.client.chooseStream("HI");      // stopped before the answer arrived
+  env.client.chooseStream("VI-N");
+  env.client.handleAudioFrame({ type: "answer", stream: "HI", sdp: "v=0\r\nstale\r\n" });
+  await Promise.resolve();
+  assert.strictEqual(env.peers()[1].remoteDescription, null, "a stale HI answer was applied to the VI-N peer");
+});
+
+/* On a phone the feed buttons show only the hearing-impaired / AD symbols
+ * (patron.css). The name must survive as the accessible label, or a screen
+ * reader announces an unlabelled button. */
+test("feed buttons keep their full name as the accessible label", () => {
+  const env = load({ mode: "listen" });
+  env.client.handleAudioFrame({
+    type: "audio_state",
+    playback_available: true,
+    streams: [
+      { stream: "HI", label: "Hearing assistance", available: true },
+      { stream: "VI-N", label: "Audio description", available: true },
+    ],
+  });
+  const [hi, ad] = env.els.streampicker.children;
+  assert.strictEqual(hi.getAttribute("aria-label"), "Hearing assistance");
+  assert.strictEqual(ad.getAttribute("aria-label"), "Audio description");
+  [hi, ad].forEach(function (b) {
+    const classes = b.children.map(function (c) { return c.className; });
+    assert.ok(classes.indexOf("icon") >= 0, "a feed button has no symbol for small screens");
+    assert.ok(classes.indexOf("label") >= 0, "a feed button has no visible name for large screens");
+  });
+});
+
 /* THE HONESTY LINE (BLOCKER B3). A patron can really receive audio now, but on
  * an appliance with no capture hardware what they receive is a generated tone.
  * The page must keep saying so while it plays — clearing the status on ontrack

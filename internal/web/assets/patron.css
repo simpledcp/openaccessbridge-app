@@ -9,6 +9,9 @@
   --ok: #4caf50;
   --warn: #ffb300;
   --err: #ff5252;
+  --line: rgba(255,255,255,0.12);     /* hairline dividers */
+  --edge: rgba(255,255,255,0.25);     /* control borders */
+  --surface: rgba(255,255,255,0.08); /* control fill */
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -20,13 +23,16 @@ body {
   flex-direction: column;
   -webkit-text-size-adjust: 100%;
 }
-body.theme-light { --bg: #fff; --fg: #111; --muted: #555; }
+body.theme-light {
+  --bg: #fff; --fg: #111; --muted: #555; --accent: #0b57d0;
+  --line: rgba(0,0,0,0.12); --edge: rgba(0,0,0,0.3); --surface: rgba(0,0,0,0.05);
+}
 
 #topbar {
   display: flex; justify-content: space-between; align-items: center;
   padding: env(safe-area-inset-top) 1rem 0.5rem; gap: 1rem;
   font-size: 2.6vmin; color: var(--muted);
-  border-bottom: 1px solid rgba(255,255,255,0.12);
+  border-bottom: 1px solid var(--line);
 }
 #auditorium { font-weight: 600; color: var(--fg); }
 .state { padding: 0.2em 0.6em; border-radius: 999px; font-weight: 600; white-space: nowrap; }
@@ -56,32 +62,58 @@ body.theme-light { --bg: #fff; --fg: #111; --muted: #555; }
 
 #controls {
   display: flex; align-items: center; justify-content: center; gap: 1rem; flex-wrap: wrap;
-  padding: 0.75rem; border-top: 1px solid rgba(255,255,255,0.12);
+  padding: 0.75rem; border-top: 1px solid var(--line);
 }
 .ctl { display: flex; align-items: center; gap: 0.4rem; font-size: 2.6vmin; color: var(--muted); }
 button, select {
-  background: rgba(255,255,255,0.08); color: var(--fg);
-  border: 1px solid rgba(255,255,255,0.25); border-radius: 8px;
+  background: var(--surface); color: var(--fg);
+  border: 1px solid var(--edge); border-radius: 8px;
   padding: 0.5em 0.8em; font-size: 2.8vmin; min-height: 44px; min-width: 44px;
 }
+#theme { color: var(--fg); }
 #legal { text-align: center; color: var(--muted); font-size: 2.2vmin; padding: 0.5rem 0 calc(0.5rem + env(safe-area-inset-bottom)); }
 
 /* Show-end is a calm, finished state — not an error and not a warning (§7.2). */
 .state-ended { color: var(--muted); }
 
-/* Assistive audio panel (§7.2). Targets are large and stacked so the whole panel
-   is reachable one-handed with a thumb in a dark auditorium. */
+/* Assistive audio dock (§7.2). The middle of the screen is the caption stage, so
+   the feed picker sits at the bottom, just above the other controls, where a thumb
+   reaches it one-handed in a dark auditorium. Feeds sit side by side to keep the
+   dock short; each is a toggle (tap again to stop). */
 #audiopanel {
-  display: flex; flex-direction: column; align-items: center; gap: 0.75rem;
-  width: 100%; max-width: 34ch; margin-top: 1rem;
+  flex: 0 0 auto;
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem;
+  width: 100%; padding: 0.75rem 1rem 0; border-top: 1px solid var(--line);
 }
-#streampicker { display: flex; flex-direction: column; gap: 0.75rem; width: 100%; }
+#audiopanel .message { margin-top: 0; max-width: 48ch; text-align: center; font-size: 2.6vmin; }
+#audiopanel .hint { max-width: 48ch; }
+#audiopanel .message:empty { display: none; }
+#streampicker {
+  display: flex; flex-direction: row; gap: 0.75rem;
+  width: 100%; max-width: 40rem; justify-content: center;
+}
 .streambtn {
-  width: 100%; min-height: 15vmin; font-size: 3.6vmin; font-weight: 600;
-  text-align: center;
+  flex: 1 1 0; min-height: 9vmin; font-size: 2.8vmin; font-weight: 600; white-space: nowrap;
+  display: flex; align-items: center; justify-content: center; gap: 0.5em;
 }
-.streambtn.selected { border-color: var(--accent); color: var(--accent); }
+.streambtn .icon { display: inline-flex; flex: 0 0 auto; }
+.streambtn .icon svg { height: 1.4em; width: auto; }
+.streambtn.selected {
+  border-color: var(--accent); color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 .streambtn.off { opacity: 0.45; }
+
+/* Phones: the feed buttons drop to their hearing-impaired / AD symbols so both fit
+   on one row at a size a thumb can hit. The full name stays as the button's
+   accessible label and tooltip, so a screen reader still hears "Hearing
+   assistance", never "image". */
+@media (max-width: 600px) {
+  .streambtn .label { display: none; }
+  .streambtn { min-height: 56px; font-size: 1.25rem; }
+  .streambtn .icon svg { height: 1.7em; }
+  #streampicker { max-width: 20rem; }
+}
 .hint { color: var(--muted); font-size: 2.4vmin; text-align: center; margin: 0; max-width: 32ch; }
 
 /* Join-by-code (§9.4). One field, one large button, nothing else to get wrong. */
@@ -91,8 +123,8 @@ button, select {
 }
 .joinform input {
   width: 100%; text-align: center; letter-spacing: 0.25em; text-transform: uppercase;
-  background: rgba(255,255,255,0.08); color: var(--fg);
-  border: 1px solid rgba(255,255,255,0.25); border-radius: 8px;
+  background: var(--surface); color: var(--fg);
+  border: 1px solid var(--edge); border-radius: 8px;
   padding: 0.5em 0.6em; font-size: 5vmin; min-height: 44px;
 }
 .joinform button { width: 100%; min-height: 12vmin; font-size: 3.4vmin; font-weight: 600; }

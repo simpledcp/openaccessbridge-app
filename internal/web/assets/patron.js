@@ -403,6 +403,24 @@
     n.className = "message " + (cls || "");
   }
 
+  /* The feed symbols a phone shows in place of the names: the hearing-impaired
+   * ear for hearing assistance and "AD" for audio description. Static markup,
+   * never built from anything the server sent. aria-hidden because the button's
+   * accessible name is the feed's full label. */
+  var STREAM_ICONS = {
+    "HI": '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" ' +
+      'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 3.2-2.6 4.2-3.2 6.6-.5 2-1.7 3.4-3.6 3.4a3 3 0 0 1-2.7-1.6"/>' +
+      '<path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 1.3-1 1.9-1.6 2.6"/>' +
+      '<path d="M3 3l18 18"/></svg>',
+    "VI-N": '<svg viewBox="0 0 34 24" width="34" height="24" aria-hidden="true" focusable="false" ' +
+      'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+      '<text x="0" y="17.5" font-size="14" font-weight="800" fill="currentColor" stroke="none" ' +
+      'font-family="system-ui, sans-serif">AD</text>' +
+      '<path d="M23 8.5a5 5 0 0 1 0 7"/><path d="M26.5 6a9 9 0 0 1 0 12"/>' +
+      '<path d="M30 3.5a13 13 0 0 1 0 17"/></svg>'
+  };
+
   function renderPicker() {
     var host = el("streampicker");
     if (!host) return;
@@ -411,7 +429,20 @@
       var b = document.createElement("button");
       b.type = "button";
       b.className = "streambtn" + (selected === s.stream ? " selected" : "") + (s.available ? "" : " off");
-      b.textContent = s.label;
+      // The name is carried by aria-label/title, not the visible text: on a phone
+      // the text is hidden and only the symbol shows (patron.css).
+      b.setAttribute("aria-label", s.label);
+      b.setAttribute("title", s.label);
+      if (STREAM_ICONS[s.stream]) {
+        var icon = document.createElement("span");
+        icon.className = "icon";
+        icon.innerHTML = STREAM_ICONS[s.stream];
+        b.appendChild(icon);
+      }
+      var name = document.createElement("span");
+      name.className = "label";
+      name.textContent = s.label;
+      b.appendChild(name);
       b.setAttribute("aria-pressed", selected === s.stream ? "true" : "false");
       if (!s.available) {
         b.disabled = true;
@@ -425,7 +456,7 @@
     } else if (!audioDoc.playback_available) {
       setAudioStatus(audioDoc.playback_reason || "Listening is not available right now.", "waiting");
     } else if (!selected) {
-      setAudioStatus("Choose a feed, then tap to start.", "");
+      setAudioStatus("Choose a feed to start listening. Tap it again to stop.", "");
     } else if (sourceNote()) {
       // A selected feed that is playing still says what it is playing.
       setAudioStatus(sourceNote(), "waiting");
@@ -462,6 +493,9 @@
   }
 
   function chooseStream(name) {
+    // Each feed button is a toggle: tapping the feed that is already playing
+    // turns it off, so a patron can stop listening without leaving the page.
+    if (selected && selected === name) { stopListening(); return; }
     var s = streamByName(name);
     if (!s) return;
     if (!s.available) {
@@ -480,6 +514,23 @@
     ensureSink();
     sendAudio({ type: "select", stream: name });
     startPeer(name);
+  }
+
+  /* stopListening turns the selected feed off: the browser peer is closed, the
+   * sink goes silent, and the appliance is told to release this patron's peer
+   * (the same "close" the server sends when the socket goes away) so a listener
+   * who stopped is not still counted, or still sent audio, for the rest of the
+   * show. */
+  function stopListening() {
+    var was = selected;
+    selected = null;
+    if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+    if (audioEl) {
+      try { audioEl.pause(); } catch (e) {}
+      audioEl.srcObject = null;
+    }
+    if (was) sendAudio({ type: "close", stream: was });
+    renderPicker();
   }
 
   function ensureSink() {
@@ -570,7 +621,9 @@
         setAudioStatus(msg.reason || "That feed is not available right now.", "error");
         break;
       case "answer":
-        if (pc && msg.sdp) {
+        // An answer for a feed the patron has since stopped or switched away
+        // from belongs to a peer that no longer exists; never apply it to this one.
+        if (pc && msg.sdp && (!msg.stream || msg.stream === selected)) {
           pc.setRemoteDescription({ type: "answer", sdp: msg.sdp }).catch(function () {
             setAudioStatus("Listening could not be started. Please contact theater staff.", "error");
           });

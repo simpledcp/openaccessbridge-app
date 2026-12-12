@@ -126,3 +126,30 @@ func firstLines(s string, n int) string {
 	}
 	return strings.Join(parts, "\n")
 }
+
+// The middle of the patron screen is the caption stage. The feed picker belongs
+// in the bottom dock, outside <main>, so it never pushes captions off-centre and
+// is not swept into the stage's live region; and the theme control says what it
+// does.
+func TestPatronPageLayout(t *testing.T) {
+	s := newTestServer(t, model.ProfileLab, fanout.NewHub(fanout.Options{}))
+	ts := httptest.NewServer(s.PatronHandler())
+	defer ts.Close()
+
+	body := getBody(t, ts.URL+"/accessibility")
+	mainEnd := strings.Index(body, "</main>")
+	panel := strings.Index(body, `id="audiopanel"`)
+	controls := strings.Index(body, `id="controls"`)
+	if mainEnd < 0 || panel < 0 || controls < 0 {
+		t.Fatalf("page is missing the stage, the audio dock or the controls")
+	}
+	if panel < mainEnd {
+		t.Errorf("the audio feed picker is inside the caption stage; it belongs in the bottom dock")
+	}
+	if panel > controls {
+		t.Errorf("the audio dock comes after the controls bar; it should sit just above it")
+	}
+	if !strings.Contains(body, ">Light/Dark</button>") {
+		t.Errorf("the theme button does not read Light/Dark")
+	}
+}

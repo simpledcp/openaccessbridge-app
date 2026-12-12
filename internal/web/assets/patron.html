@@ -50,21 +50,25 @@
          drawn as a control that cannot connect (§7.2, §10.4). -->
     <p id="modenote" class="hint">{{.ModeMessage}}</p>
   {{end}}
-  {{if .Audio}}
-    <!-- The listening panel. With no negotiated peer this shows the honest
-         "not available" state rather than a player that cannot play (B4/B2). -->
-    <section id="audiopanel" aria-label="Assistive audio">
-      <div id="audiostatus" class="message" role="status" aria-live="polite"></div>
-      <div id="streampicker" role="group" aria-label="Audio feed"></div>
-      <!-- §7.2 assumes headphones and asks for a speaker warning "where
-           detectable". No browser exposes whether output is routed to the
-           earpiece, a speaker or Bluetooth, so the guidance is shown to everyone
-           rather than inferred from something we cannot measure. §6.7 is why it
-           says WIRED: Bluetooth adds 100-300 ms on top of the jitter buffer. -->
-      <p id="headphonehint" class="hint">Wired headphones give the best result, especially for hearing assistance.</p>
-    </section>
-  {{end}}
   </main>
+
+{{if .Audio}}
+  <!-- The listening dock. The middle of the screen belongs to captions, so the
+       feed picker lives at the bottom, within thumb reach in a dark auditorium.
+       With no negotiated peer this shows the honest "not available" state rather
+       than a player that cannot play (B4/B2). -->
+  <section id="audiopanel" aria-label="Assistive audio">
+    <div id="audiostatus" class="message" role="status" aria-live="polite"></div>
+    <!-- Each feed is a toggle: tap to listen, tap the same feed again to stop. -->
+    <div id="streampicker" role="group" aria-label="Audio feed"></div>
+    <!-- §7.2 assumes headphones and asks for a speaker warning "where
+         detectable". No browser exposes whether output is routed to the
+         earpiece, a speaker or Bluetooth, so the guidance is shown to everyone
+         rather than inferred from something we cannot measure. §6.7 is why it
+         says WIRED: Bluetooth adds 100-300 ms on top of the jitter buffer. -->
+    <p id="headphonehint" class="hint">Wired headphones give the best result, especially for hearing assistance.</p>
+  </section>
+{{end}}
 
   <nav id="controls" aria-label="Playback controls">
   {{if .Captions}}
@@ -96,7 +100,7 @@
       </select>
     </label>
   {{end}}
-    <button id="theme" class="ctl" aria-label="Toggle theme">Theme</button>
+    <button id="theme" class="ctl" title="Switch between light and dark">Light/Dark</button>
   </nav>
 {{end}}
 
