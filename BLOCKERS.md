@@ -176,6 +176,88 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   happens when a key is lost or leaked. That is a process question, not a code
   one, and it has not been answered.
 
+### B9. Live-transcription (ASR) Phase 1 spike — target hardware, corpus, real HI, legal [DECISIONS D47, PROPOSED]
+- **Status:** D47 is PROPOSED and awaits product-owner sign-off; nothing is
+  built. This blocker is what Phase 1 needs from outside this machine once the
+  owner signs. Every latency, CPU and accuracy figure in
+  `docs/research/live-transcription.md` was taken on this i7-5820K (CPU only,
+  contended), and none is a word lag on target hardware. The Phase 1 harness
+  (`spikes/asr/`) has since been run on the same host, reviewed, fixed and
+  run again (`spikes/asr/BASELINE.md`, 111 runs): compute-included lag with
+  p95 for every primary, licence-fallback and baseline candidate (Moonshine
+  has no adapter; Kroko and NeMo-480 were not run), but to engine output only, against
+  machine-drafted word timings nobody has checked, with synthetic non-speech
+  — dev-host evidence,
+  not evidence for or against D47's budget. It found that the primary
+  candidate's punctuation model rewrites text already shown (display-stable
+  p95 3.14 s in continuous running, over the proposed 2.5 s), so a punctuation
+  freeze policy is needed before Phase 1 can judge it.
+- **Needed — target hardware:** an Intel N100 mini-PC, idle except for the
+  appliance, to run each shortlisted model beside 2× opusenc at 10 ms (D25),
+  Pion SRTP fan-out to 100 clients (the D11 cap of Low-Cost Replacement, the
+  worst case) and WebSocket fan-out, with media and asr sharing cores unpinned
+  as they would on the appliance, including a 3 h run at ambient temperature.
+  The Pion and WebSocket load generators do not exist yet; writing them is
+  Phase 1 work. Record `grep avx_vnni /proc/cpuinfo` and the
+  memory configuration (channels, speed), because the N100's int8 speed
+  relative to this host is unknown in both directions. **An N305 as well if
+  Nemotron Speech Streaming EN is to be judged**: it measured 1.04 core-s per
+  audio-second at RTF 0.43 on 2 threads here [M], which would not fit an N100
+  beside media if the N100 is 2–2.5× slower [E]. A Pi 5 only if it is still a
+  target.
+- **Needed — the loopback rig for go criterion 3:** D10 is glass-to-ear and
+  needs the §11.4 loopback rig, which waits on B3. Until it exists, Phase 1
+  judges criterion 3 on a labelled proxy: the media process's `FramesDropped`
+  and status before and after every run, and encoder-path delay.
+- **Needed — a licensed test corpus:** film-like dialogue over music and effects,
+  licensed for this use (never show content: §9.4), with human transcripts AND
+  human-verified word end times. The research used ASR output as its timing
+  reference, and the choice of reference halved or doubled the answer, so a
+  word-lag figure without a human reference means nothing. Also a non-speech
+  reel (score, songs with lyrics marked, effects, crowd), a foreign-language
+  clip, and an analog-input and level set (hum, low level, clipping).
+- **Needed — real HI capture (B3):** the field question — does transcription of
+  a real processor's HI output, through the shipped consumer ADC path, behave
+  like the corpus — cannot be answered until B3 provides a real input. Media
+  refuses real capture devices in this build
+  (`cmd/openaccessbridge-media/main.go:251-255`).
+- **Needed — legal and licence review:** go criterion 6 needs a qualified
+  review of every candidate's licence, including the Zipformer and the online
+  punctuation model, which are Apache-2.0 per their model cards only (the
+  punctuation model's training data was not reviewed, and neither archive has
+  a publisher hash); the NVIDIA Open Model License
+  (2025-10-24) before any Nemotron EN ship (automatic termination on guardrail
+  bypass, Notice file, litigation termination, indemnity, export control); the
+  NGC Terms of Use redistribution terms if NeMo-480 is ever wanted; the 28 CFR
+  36.303 positioning (voluntary fallback, never advertised as captioning,
+  behaviour when an authored track fails) inside the Phase 9 review; CRTC
+  2026-98 and Ofcom's primary guidelines, which were never read.
+- **Needed — owner decisions:** the Phase 1 accuracy pass threshold (D47 OPEN
+  item (e)), set before the run — Phase 1 does not run until it is recorded;
+  the brief owner's acceptance of D47's guardrail #1 reading. Signing D47 also
+  accepts its defaults for OPEN items (a)–(d) and (f) unless the owner writes
+  otherwise.
+- **Seam in code:** none yet. D47 Phase 2 builds the tap, the asr supervisor and
+  the arbiter against a pure-Go fake engine so that everything except the model
+  is testable in CI before this blocker clears. `spikes/asr/` is the
+  reproducible Phase 1 harness. The fixes its review asked for are in, and
+  the baseline was re-run with them: CPU counted to process exit and reported
+  on speech items only; a reference refused, even with
+  `--allow-unverified-refs`, unless it is bound to its audio by sha256 and
+  valid, and counted as human-verified only with `tools/refs.py import`
+  provenance; lyrics reported apart from criterion 5; the appliance's
+  `FramesDropped` read from the media log (`--appliance-log`, not yet
+  exercised: no appliance ran under the baseline); and an allow-list
+  `.gitignore`, with `run.py` refusing a corpus inside the repo. Still
+  missing from the harness: a spin-free CPU figure (sherpa-onnx 2.0.4 exposes
+  no spin control), a C engine child, the Pion and WebSocket load generators,
+  and any confidence output; criterion 3 remains a proxy. Phase 1 also needs
+  two things that do not exist yet: the punctuation freeze policy and a named
+  music/audio-event gate.
+- **Clears:** D47's six Phase 1 go criteria, the engine choice, the hardware SKU
+  (D47 OPEN item (c)), and whether the proposed word-lag budget (p50 ≤ 1.5 s,
+  p95 ≤ 2.5 s) is reachable at all.
+
 ## None of the above block the in-scope software work
 
 The caption path (parser → resolver → timing → state machine → fan-out → patron

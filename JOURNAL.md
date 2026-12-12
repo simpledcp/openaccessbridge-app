@@ -1722,3 +1722,99 @@ units and real NICs are still unexercised, as is every hardware blocker. What
 changed is the size of the gap: it is now "the host namespace and real
 hardware" rather than "the entire network posture". B5 is updated to say
 exactly that.
+
+## Live transcription: researched, proposed, and measured on the wrong machine (D47)
+
+The product owner asked whether the appliance can give patrons text for films
+with no caption track by transcribing the HI feed live, latency first. This is
+the answer so far, and none of it is built: a research report
+(`docs/research/live-transcription.md`), a decision record that is PROPOSED and
+waiting for sign-off (D47), the blocker that says what Phase 1 needs from
+outside this machine (B9), and a measurement harness in `spikes/asr/` with one
+baseline taken on the dev host (`spikes/asr/BASELINE.md`).
+
+### What the research concluded
+
+Four tracks (Whisper, non-Whisper streaming ASR, standards, repo integration)
+were drafted into one report, then attacked by three adversarial reviews. The
+direction survived and the numbers did not: the draft's ~0.55 s p50 transducer
+lag on an N100 became ~1.0–1.1 s, unmeasured [E], and "Whisper is 3–3.5× worse"
+became ~1.5–1.8× [E]. Appendix A lists every claim that changed.
+
+Whisper is not the recommended live engine. whisper.cpp pads every call to a
+30 s window, so encoder cost is fixed per call; shrinking the window below 10 s
+sent stock models into repetition loops [M]; its N100 p90 estimate is already
+over the proposed p95 budget [E]; and with no VAD it wrote text on every
+non-speech clip [M]. It stays possible later as a slower mode behind the same
+contract. The shortlist is sherpa-onnx streaming transducers: the Zipformer-en
+int8 with a separate punctuation model (the cheapest permissive candidate,
+Apache-2.0 per its model card, not reviewed), Nemotron Speech Streaming EN at
+560 ms (likely N305-only [E]), and Nemotron 3.5 at 160 and 560 ms.
+
+D47 proposes an "Automatic transcript", never captions in name, code or wire;
+its own word-lag budget, p50 ≤ 1.5 s and p95 ≤ 2.5 s from the end of a spoken
+word to the patron's phone, with punctuation and casing included, kept apart
+from D9; a fourth process with its own uid; and operator-enable off by default
+in the patron-facing profiles. It says plainly that its reading of guardrail #1
+works mainly by declaring the output not-captions. The accuracy threshold has
+no default: it must be written down before any Phase 1 run.
+
+### The harness, and the review it needed
+
+The research's scripts measured latency three incompatible ways against a
+reference nobody had validated. The harness replaces them with one method: a
+fresh engine process per run, audio paced on the wall clock in 10 ms blocks,
+every emission stamped by the harness, lag charged at a word's final displayed
+form. It is Python and bash outside the Go module, and nothing in it ships.
+
+The first baseline (97 runs) was reviewed and set aside. Its CPU figure stopped
+at end of input, and its summary averaged speech with non-speech, which made
+VAD-gated Whisper read 0.45–0.47 core-s/s when transcribing dialogue costs
+0.80–0.84. The fixes went in before the second run: CPU counted to process exit
+and reported on speech only; a reference refused, even with
+`--allow-unverified-refs`, unless bound to its audio by sha256, and counted as
+human-verified only with `tools/refs.py import` provenance; lyrics kept out of
+the false-word figure; the appliance's own `FramesDropped` readable through
+`--appliance-log` (not yet exercised); an allow-list `.gitignore`, with `run.py`
+refusing a corpus inside the repo. Then 111 runs.
+
+### What the dev-host baseline found [M, dev host, unverified refs]
+
+- **The punctuation model rewrites shown text.** Zipformer+punct changed no
+  words but re-cased or re-punctuated shown ones 369 times in a 10-minute
+  continuous run, one of them 18.5 s after it was spoken. Display-stable p95 is
+  1.59–1.68 s on clips and **3.14 s continuous**, over the proposed 2.5 s.
+  "Transducers only append" holds for words, not for the configuration the
+  budget requires. The child now declares `revises: true`, and Phase 1 needs a
+  punctuation freeze policy before it can judge this candidate.
+- **Nemotron 3.5 at 160 ms** had the lowest lag and fails the CPU criterion at
+  both thread counts: 2.22 core-s/s at RTF 0.86 on 2 threads, 3.19 at RTF 0.59
+  on 4. Its 560 ms export costs 1.00 on 2 threads.
+- **Whisper + Silero VAD** wrote "you" 7 times on synthetic `music30`, per
+  model: 140 per 10 minutes on that clip against a criterion of ≤ 1. Silero
+  passed synthesised tonal music as speech. No transducer wrote a word on any
+  of the four synthetic clips, which says nothing about a real score.
+- **Continuous running costs accuracy, cause unknown.** 12.2% WER looped in one
+  process against 7.7% clip by clip. Turning off the 20 s forced reset changed
+  nothing (12.0%); mid-sentence joins, rule-2 resets, carried state and phrases
+  missing from the machine reference are all still open. RSS rose from 185 MB
+  to 190–192 MB, 44–57 MB/h; ten minutes cannot tell a leak from warm-up.
+
+### What none of it is
+
+Every figure is the dev host's i7-5820K, CPU only, shared with other work.
+Every word timing is a Parakeet machine draft no person has checked, and the
+research showed that swapping one machine reference for another halved or
+doubled word lag. The non-speech is synthetic, and lag stops at the engine's
+stdout, not the phone. So none of it is evidence for or against D47's budget.
+The transducers landing near 0.6 s p50 agrees with the research's
+Parakeet-reference estimate, and that agreement is not a validation: it is the
+same kind of ruler measuring twice.
+
+### What did not change
+
+No Go code, no unit, no profile flag, no patron string; the appliance behaves
+exactly as it did, and nothing in the patron page comes from this work. `make
+check` and CI do not run the spike, and models, audio, transcripts and run
+output stay out of git. Phase 1 waits on an N100, a licensed corpus with human
+word timings, legal review, and the accuracy threshold (B9).

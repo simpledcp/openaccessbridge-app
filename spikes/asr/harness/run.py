@@ -1,0 +1,801 @@
+"""ASR spike harness: measures every engine the SAME way.
+
+  python harness/run.py --corpus C.json --engines E1,E2 --threads 2,4 [--media-load]
+                        [--cpus 2-5] [--allow-unverified-refs] [--out results/]
+  python harness/run.py --corpus C.json --engines E --threads 2 --long-hours 3 --items id1,id2
+
+Method (README.md "Protocol" has the reasoning):
+  * Each (engine, threads, item) runs in a FRESH engine child process.
+  * After the child reports ready, the harness writes the item's 16 kHz mono
+    S16LE audio to the child's stdin in 10 ms blocks, each block written at the
+    wall-clock moment its last sample would have been captured (absolute
+    schedule, no drift), followed by --tail-s of real-time-paced silence (a
+    live feed does not stop when the dialogue does).
+  * Every line the child prints is stamped with the harness's monotonic clock on
+    arrival. Word lag = that stamp (when the word reached its final displayed
+    form) - the word's end time in the reference. Compute, queueing and pipe
+    backlog are therefore INCLUDED; nothing is added afterwards.
+  * CPU is the child's own user+sys time (all threads and children) from
+    ready to PROCESS EXIT (wait4 rusage minus the /proc reading at ready), so
+    work an engine does on a backlog after end of input is counted; peak RSS
+    from wait4(). The time from end of input to the last emission is recorded
+    and flagged BACKLOG_AT_EOF when large.
+  * Nothing is scored against a reference that is not bound to its audio by
+    sha256 and valid (tools/refs.py validate); speech is refused against a
+    reference that is not human-verified unless --allow-unverified-refs.
+"""
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import shlex
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import wave
+
+import psutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPIKE = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(SPIKE, "tools"))
+import metrics  # noqa: E402
+import refs as refs_tool  # noqa: E402
+
+CACHE = os.environ.get("ASR_SPIKE_CACHE", os.path.expanduser("~/.cache/oab-asr-spike"))
+BLOCK_MS = 10
+BLOCK_BYTES = 16000 * BLOCK_MS // 1000 * 2
+
+ZIP = "sherpa-onnx-streaming-zipformer-en-2023-06-26"
+ZB = "epoch-99-avg-1-chunk-16-left-128"
+PUNCT = "sherpa-onnx-online-punct-en-2024-08-06"
+
+
+def _tr(d, enc, dec, joi):
+    return {"type": "sherpa", "dir": d, "encoder": enc, "decoder": dec, "joiner": joi}
+
+
+_I8 = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx")
+ENGINES = {
+    # shortlist
+    "zipformer-en-int8+punct": dict(_tr(ZIP, f"encoder-{ZB}.int8.onnx", f"decoder-{ZB}.onnx", f"joiner-{ZB}.int8.onnx"),
+                                    punct=PUNCT, role="shortlist", licence="Apache-2.0 per model cards (+ punct Apache-2.0 per HF card); not reviewed"),
+    "nemotron-en-560": dict(_tr("sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25", *_I8),
+                            role="shortlist", licence="NVIDIA Open Model License"),
+    "nemotron-3.5-160": dict(_tr("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11", *_I8),
+                             role="shortlist", licence="OpenMDW-1.1"),
+    # reference points
+    "zipformer-en-int8": dict(_tr(ZIP, f"encoder-{ZB}.int8.onnx", f"decoder-{ZB}.onnx", f"joiner-{ZB}.int8.onnx"),
+                              role="comparison (no punctuation: fails the punctuation/casing requirement)", licence="Apache-2.0 per model card; not reviewed"),
+    "whisper-tiny.en-vad": {"type": "whisper", "model": "ggml-tiny.en.bin", "vad": "ggml-silero-v6.2.0.bin",
+                            "chunk_s": 2.0, "role": "baseline", "licence": "MIT (model-card licence tags disagree, [U])"},
+    "whisper-base.en-vad": {"type": "whisper", "model": "ggml-base.en.bin", "vad": "ggml-silero-v6.2.0.bin",
+                            "chunk_s": 2.0, "role": "baseline", "licence": "MIT (model-card licence tags disagree, [U])"},
+    # optional / measure-only (./fetch.sh --all)
+    "nemotron-3.5-560": dict(_tr("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11", *_I8),
+                             role="optional", licence="OpenMDW-1.1"),
+    "kroko-en": dict(_tr("sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06", "encoder.onnx", "decoder.onnx", "joiner.onnx"),
+                     role="measure-only (CC-BY-SA community licence)", licence="CC-BY-SA"),
+    "nemo-fc-480": dict(_tr("sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms-int8", *_I8),
+                        role="measure-only (NGC Terms of Use, licence-blocked)", licence="NGC Terms of Use"),
+}
+
+
+def engine_cmd(name, threads, args):
+    e = ENGINES[name]
+    m = os.path.join(CACHE, "models")
+    if e["type"] == "sherpa":
+        d = os.path.join(m, e["dir"])
+        cmd = [os.path.join(CACHE, "venv", "bin", "python"), "-I", os.path.join(SPIKE, "engines", "sherpa_engine.py"),
+               "--encoder", f"{d}/{e['encoder']}", "--decoder", f"{d}/{e['decoder']}",
+               "--joiner", f"{d}/{e['joiner']}", "--tokens", f"{d}/tokens.txt", "--threads", str(threads),
+               "--rule1", str(args.rule1), "--rule2", str(args.rule2), "--rule3", str(args.rule3)]
+        if e.get("punct"):
+            cmd += ["--punct-dir", os.path.join(m, e["punct"]), "--punct-mode", args.punct_mode]
+        need = [f"{d}/{e[k]}" for k in ("encoder", "decoder", "joiner")] + [f"{d}/tokens.txt"]
+        if e.get("punct"):
+            need += [os.path.join(m, e["punct"], "model.int8.onnx"), os.path.join(m, e["punct"], "bpe.vocab")]
+    else:
+        cmd = [os.path.join(CACHE, "bin", "whisper_engine"), "--model", os.path.join(m, e["model"]),
+               "--vad", os.path.join(m, e["vad"]), "--threads", str(threads), "--chunk-s", str(e["chunk_s"])]
+        need = [cmd[0], cmd[2], cmd[4]]
+        lib = os.path.join(CACHE, "src", "whisper.cpp", "build", "bin", "libwhisper.so")
+        if os.path.exists(lib):
+            need.append(lib)
+    for p in need:
+        if not os.path.exists(p):
+            sys.exit(f"run.py: {name}: missing {p} - run ./fetch.sh (--all for optional/measure-only models)")
+    if args.cpus:
+        cmd = ["taskset", "-c", args.cpus] + cmd
+    return cmd, need
+
+
+# ---------------------------------------------------------------- corpus / refs
+
+_SHA = {}
+
+
+def sha256(path):
+    st = os.stat(path)
+    key = (os.path.realpath(path), st.st_ino, st.st_size, st.st_mtime_ns)
+    if key not in _SHA:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+        _SHA[key] = h.hexdigest()
+    return _SHA[key]
+
+
+def fetch_hashes():
+    """Every model file fetch.sh extracted or placed, with the sha256 it had
+    right after the verified archive/file was unpacked ($CACHE/models/.ID.files.sha256)."""
+    out = {}
+    md = os.path.join(CACHE, "models")
+    for n in os.listdir(md) if os.path.isdir(md) else []:
+        if n.startswith(".") and n.endswith(".files.sha256"):
+            for line in open(os.path.join(md, n)):
+                h, _, rel = line.rstrip("\n").partition("  ")
+                if rel:
+                    out[os.path.normpath(os.path.join(md, rel))] = h
+    return out
+
+
+def model_hashes(name, files):
+    """sha256 of every file the engine will load, checked against what fetch.sh
+    recorded. A model file that changed since fetch (the cache can hold hard
+    links to other copies) is refused; a file fetch.sh never recorded (engine
+    binaries built here) is hashed and reported, not checked."""
+    known = fetch_hashes()
+    got, unlisted = {}, []
+    for p in files:
+        h = sha256(p)
+        got[os.path.relpath(p, CACHE)] = h
+        want = known.get(os.path.normpath(p))
+        if want is None:
+            unlisted.append(os.path.relpath(p, CACHE))
+        elif want != h:
+            sys.exit(f"run.py: {name}: {p} changed since fetch.sh verified it (sha256 {h[:12]} != {want[:12]}); re-run ./fetch.sh")
+    return got, unlisted
+
+
+def code_hashes():
+    """sha256 of the spike's own source, so every row says which harness,
+    scoring and engine code produced it (the directory may be untracked)."""
+    out = {}
+    for rel in ("harness/run.py", "harness/metrics.py", "harness/media_load.py", "tools/refs.py",
+                "engines/sherpa_engine.py", "engines/whisper_engine.cpp"):
+        try:
+            out[rel] = sha256(os.path.join(SPIKE, rel))[:16]
+        except OSError:
+            out[rel] = None
+    return out
+
+
+def inside(path, root):
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root + os.sep)
+
+
+REPO = os.path.dirname(os.path.dirname(SPIKE))
+
+
+def read_wav16(path):
+    with wave.open(path) as w:
+        if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+            sys.exit(f"run.py: {path} must be 16 kHz mono S16 WAV "
+                     f"(ffmpeg -i in -ac 1 -ar 16000 -sample_fmt s16 out.wav)")
+        return w.readframes(w.getnframes())
+
+
+KINDS = ("speech", "nonspeech", "lyrics")
+
+
+def load_corpus(path, ids):
+    if inside(path, REPO):
+        sys.exit(f"run.py: REFUSING corpus {path}: it is inside the repository. Corpus audio and transcripts are "
+                 f"licensed content and must live outside the repo (e.g. under $ASR_SPIKE_CACHE).")
+    c = json.load(open(path))
+    base = os.path.dirname(os.path.abspath(path))
+    items = []
+    for it in c["items"]:
+        if ids and it["id"] not in ids:
+            continue
+        it = dict(it)
+        if it.get("kind") not in KINDS:
+            sys.exit(f"run.py: item {it.get('id')}: kind must be one of {KINDS} (lyrics = songs with lyrics, reported apart)")
+        it["audio_path"] = os.path.join(base, it["audio"])
+        if it.get("ref"):
+            it["ref_path"] = os.path.join(base, it["ref"])
+        items.append(it)
+    if ids and len(items) != len(ids):
+        sys.exit(f"run.py: unknown item ids: {set(ids) - {i['id'] for i in items}}")
+    return items
+
+
+def load_ref(item):
+    ref = json.load(open(item["ref_path"]))
+    errs = refs_tool.validate(ref, item["audio_path"], sha256(item["audio_path"]))
+    if errs:
+        sys.exit(f"run.py: REFUSING {item['ref_path']} for {item['audio_path']}:\n  " + "\n  ".join(errs))
+    words, ends = [], []
+    for w, _start, end in ref["words"]:
+        for nw in metrics.norm_words(w):
+            words.append(nw)
+            ends.append(float(end))
+    return ref, words, ends
+
+
+# ---------------------------------------------------------------- host facts
+
+def host_facts():
+    flags, model = set(), platform.processor()
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("model name") and model in ("", "x86_64"):
+                model = line.split(":", 1)[1].strip()
+            if line.startswith("flags"):
+                flags = set(line.split(":", 1)[1].split())
+                break
+    except OSError:
+        pass
+    return {"cpu": model, "logical_cpus": os.cpu_count(), "avx2": "avx2" in flags,
+            "avx_vnni": "avx_vnni" in flags, "avx512f": "avx512f" in flags,
+            "kernel": platform.release(), "hostname_sha8": hashlib.sha256(platform.node().encode()).hexdigest()[:8]}
+
+
+def pip_freeze():
+    """What is installed in the venv NOW (not at fetch time), plus the
+    sherpa_onnx version the engine child will import."""
+    py = os.path.join(CACHE, "venv", "bin", "python")
+    try:
+        fr = subprocess.run([py, "-m", "pip", "freeze", "--disable-pip-version-check"], capture_output=True,
+                            text=True, timeout=60).stdout.split()
+    except Exception:
+        fr = []
+    try:
+        ver = subprocess.run([py, "-I", "-c", "import sherpa_onnx; print(sherpa_onnx.__version__)"], capture_output=True,
+                             text=True, timeout=60).stdout.strip() or None
+    except Exception:
+        ver = None
+    return fr, ver
+
+
+def repo_rev():
+    try:
+        r = subprocess.run(["git", "-C", SPIKE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        d = subprocess.run(["git", "-C", SPIKE, "status", "--porcelain", "--", "."], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() + ("+dirty-spike" if d.stdout.strip() else "")
+    except Exception:
+        return None
+
+
+def busy_seconds():
+    t = psutil.cpu_times()
+    return t.user + t.nice + t.system + t.irq + t.softirq + getattr(t, "steal", 0)
+
+
+def proc_cpu(ps):
+    try:
+        c = ps.cpu_times()
+        return c.user + c.system + c.children_user + c.children_system
+    except psutil.Error:
+        return None
+
+
+def proc_rss(ps):
+    try:
+        r = ps.memory_info().rss
+        for ch in ps.children(recursive=True):
+            r += ch.memory_info().rss
+        return r
+    except psutil.Error:
+        return None
+
+
+# ---------------------------------------------------------------- one run
+
+class MediaLoad:
+    def __init__(self, args, source, outdir, tag):
+        self.out = os.path.join(outdir, f"media-{tag}.json")
+        self.ready = self.out + ".ready"
+        py = os.path.join(CACHE, "venv", "bin", "python")
+        cmd = [py, "-I", os.path.join(HERE, "media_load.py"), "--streams", str(args.media_streams),
+               "--source", source, "--out", self.out, "--ready-file", self.ready]
+        if args.media_cpus:
+            cmd = ["taskset", "-c", args.media_cpus] + cmd
+        self.p = subprocess.Popen(cmd)
+        for _ in range(100):
+            if os.path.exists(self.ready):
+                break
+            time.sleep(0.05)
+        self.ps = psutil.Process(self.p.pid)
+        time.sleep(1.0)  # let the encoders settle before the engine starts
+
+    def stop(self):
+        self.p.terminate()
+        try:
+            self.p.wait(30)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+        try:
+            os.unlink(self.ready)
+        except OSError:
+            pass
+        try:
+            return json.load(open(self.out))
+        except Exception as e:
+            return {"error": f"media load result unreadable: {e}"}
+
+
+class ApplianceLog:
+    """Criterion 3's frame-drop half, read from the appliance itself: the media
+    process logs `audio.encoder.frames_dropped` (field dropped_blocks, the
+    stream's cumulative internal/audio/encode StreamStats.FramesDropped) and
+    `audio.encoder.stopped` as JSON lines. Point --appliance-log at a file that
+    log is being appended to (e.g. `journalctl -fu openaccessbridge-media -o cat
+    > media.log`). Per run this records the new drops and stops in the window.
+    Drops are logged only when they happen, so 0 means "none logged"; whether
+    the log was live is shown by lines_in_window and by the operator."""
+    DROP, STOP = "audio.encoder.frames_dropped", "audio.encoder.stopped"
+
+    def __init__(self, path):
+        self.path = path
+
+    def _parse(self, data):
+        out = []
+        for line in data.splitlines():
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(o, dict):
+                out.append(o)
+        return out
+
+    def start(self):
+        with open(self.path, "rb") as f:
+            data = f.read()
+        self.off = len(data)
+        self.last = {}
+        for o in self._parse(data):
+            if o.get("event") == self.DROP:
+                self.last[str(o.get("stream"))] = int(o.get("dropped_blocks") or 0)
+
+    def stop(self, settle_s):
+        time.sleep(settle_s)  # the pipeline reports drops on its status tick, not instantly
+        with open(self.path, "rb") as f:
+            f.seek(self.off)
+            new = self._parse(f.read())
+        drops, stops = {}, 0
+        for o in new:
+            if o.get("event") == self.DROP:
+                st = str(o.get("stream"))
+                n = int(o.get("dropped_blocks") or 0)
+                drops[st] = max(drops.get(st, 0), n - self.last.get(st, 0))
+            elif o.get("event") == self.STOP:
+                stops += 1
+        return {"log": os.path.basename(self.path), "lines_in_window": len(new), "settle_s": settle_s,
+                "frames_dropped_new": drops, "frames_dropped_total_new": sum(drops.values()),
+                "encoder_stopped_events": stops}
+
+
+def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
+    """Feed pcm (bytes, 16k mono s16) + tail silence in real time. Returns raw
+    observations: events [(t_rel, obj)], cpu/rss series, timings."""
+    errf = open(stderr_path, "w")
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, bufsize=0)
+    try:
+        fcntl.fcntl(p.stdin.fileno(), 1031, 1 << 20)  # F_SETPIPE_SZ: a slow engine shows up as lag, not as a blocked feeder
+    except OSError:
+        pass
+    ps = psutil.Process(p.pid)
+    events, ready = [], threading.Event()
+    clock = {"t0": None}
+    lines = []
+
+    def reader():
+        for raw in p.stdout:
+            t = time.monotonic()
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                lines.append(raw[:200])
+                continue
+            if obj.get("ev") == "ready":
+                clock["ready"] = obj
+                ready.set()
+            else:
+                events.append((t, obj))
+        ready.set()
+
+    rt = threading.Thread(target=reader, daemon=True)
+    rt.start()
+    t_launch = time.monotonic()
+    ready.wait(600)
+    if "ready" not in clock:
+        p.kill()
+        errf.close()
+        raise RuntimeError(f"engine never became ready; see {stderr_path}")
+    load_wall = time.monotonic() - t_launch
+    cpu_ready = proc_cpu(ps)
+    rss_ready = proc_rss(ps)
+    busy0, self0 = busy_seconds(), proc_cpu(psutil.Process())
+    series = []
+    stop = threading.Event()
+
+    def sampler():
+        while not stop.wait(sample_every):
+            series.append((time.monotonic(), proc_cpu(ps), proc_rss(ps)))
+
+    st = threading.Thread(target=sampler, daemon=True)
+    total = pcm + b"\0" * (int(tail_s * 16000) * 2)
+    nblk = (len(total) + BLOCK_BYTES - 1) // BLOCK_BYTES
+    t0 = time.monotonic() + 0.05
+    clock["t0"] = t0
+    st.start()
+    late_max, late_n = 0.0, 0
+    w = p.stdin
+    for k in range(nblk):
+        due = t0 + (k + 1) * BLOCK_MS / 1000.0
+        d = due - time.monotonic()
+        if d > 0:
+            time.sleep(d)
+        late = time.monotonic() - due
+        late_max = max(late_max, late)
+        late_n += late > 0.020
+        w.write(total[k * BLOCK_BYTES:(k + 1) * BLOCK_BYTES])
+    t_end_feed = time.monotonic()
+    cpu_eof = proc_cpu(ps)
+    rss_eof = proc_rss(ps)
+    busy1, self1 = busy_seconds(), proc_cpu(psutil.Process())
+    stop.set()
+    w.close()
+    _, status, ru = os.wait4(p.pid, 0)
+    p.returncode = os.waitstatus_to_exitcode(status)
+    rt.join(10)
+    errf.close()
+    t_exit = time.monotonic()
+    stats = next((o for _, o in reversed(events) if o.get("ev") == "stats"), {})
+    texts = [(t - t0, o.get("seg", 0), bool(o.get("final")), o.get("text", "")) for t, o in events if o.get("ev") == "text"]
+    t_last_text = max((t for t, o in events if o.get("ev") == "text"), default=None)
+    feed_wall = t_end_feed - t0
+    cpu_exit = ru.ru_utime + ru.ru_stime  # the child and every descendant it reaped
+    return {
+        "exit": p.returncode, "texts": texts, "stats": stats, "bad_lines": len(lines), "ready": clock["ready"],
+        "load_s": round(load_wall, 3), "feed_wall_s": round(feed_wall, 3),
+        # criterion 2: ready -> process exit, so a backlog decoded after end of input is counted
+        "cpu_stream_s": (cpu_exit - cpu_ready) if cpu_ready is not None else None,
+        # ready -> end of input only (used for the host-contention estimate, which covers the feed window)
+        "cpu_to_eof_s": (cpu_eof - cpu_ready) if cpu_eof is not None and cpu_ready is not None else None,
+        "eof_to_last_text_s": round(t_last_text - t_end_feed, 3) if t_last_text is not None else None,
+        "eof_to_exit_s": round(t_exit - t_end_feed, 3),
+        "cpu_total_s": cpu_exit, "peak_rss_mb": ru.ru_maxrss / 1024.0,
+        "rss_ready_mb": (rss_ready or 0) / 2**20, "rss_eof_mb": (rss_eof or 0) / 2**20,
+        "series": [(t - t0, c, (r or 0) / 2**20) for t, c, r in series],
+        "host_busy_cores": (busy1 - busy0) / feed_wall if feed_wall > 0 else None,
+        "harness_cores": (self1 - self0) / feed_wall if feed_wall > 0 else None,
+        "pacing_late_ms_max": round(late_max * 1000, 2), "pacing_late_over_20ms": late_n,
+    }
+
+
+def cpuset(spec):
+    out = set()
+    for part in spec.split(","):
+        if "-" in part:
+            a, b = part.split("-")
+            out |= set(range(int(a), int(b) + 1))
+        elif part.strip():
+            out.add(int(part))
+    return out
+
+
+def reference_block(items, refs):
+    return {"files": sorted({os.path.basename(i["ref_path"]) for i in items}),
+            "human_verified": all(refs_tool.verified(r) for r in refs),
+            "drafted_by": sorted({str(r.get("drafted_by")) for r in refs}),
+            "draft_sha256": sorted({str(r.get("draft_sha256"))[:16] for r in refs if r.get("draft_sha256")}),
+            "verified_by": sorted({str(r.get("verified_by")) for r in refs if r.get("verified_by")}),
+            "edits": [r.get("edits") for r in refs if r.get("edits")] or None}
+
+
+def drift(windows):
+    """First window with matched words -> last, for word lag AND display-stable
+    lag (the criterion-1 figure for a configuration that rewrites shown text)."""
+    out = {}
+    for key, pre in (("lag", "lag"), ("dlag", "display_stable_lag")):
+        wl = [w for w in windows if w.get(key, {}).get("n")]
+        if len(wl) > 1:
+            out[f"{pre}_p50_drift_s"] = round(wl[-1][key]["p50"] - wl[0][key]["p50"], 3)
+            out[f"{pre}_p95_drift_s"] = round(wl[-1][key]["p95"] - wl[0][key]["p95"], 3)
+    return out
+
+
+def summarise_lags(lags):
+    r = lambda x: None if x is None else round(x, 3)  # noqa: E731
+    return {"n": len(lags), "p50": r(metrics.pct(lags, .5)), "p90": r(metrics.pct(lags, .9)),
+            "p95": r(metrics.pct(lags, .95)), "max": r(max(lags)) if lags else None}
+
+
+def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
+    pcm = b"".join(read_wav16(i["audio_path"]) for i in items)
+    audio_s = len(pcm) / 32000.0
+    pcm_all = pcm * long_loops
+    cmd, files = engine_cmd(name, threads, args)
+    mhash, unlisted = model_hashes(name, files)
+    rid = f"{run_tag}-{name}-t{threads}-{'+'.join(i['id'] for i in items)}{'-ml' if args.media_load else ''}-{uuid.uuid4().hex[:6]}"
+    media = MediaLoad(args, items[0]["audio_path"], private, rid) if args.media_load else None
+    applog = ApplianceLog(args.appliance_log) if args.appliance_log else None
+    if applog:
+        applog.start()
+    la0 = os.getloadavg()[0]
+    obs = run_engine(cmd, pcm_all, args.tail_s, os.path.join(private, rid + ".stderr"))
+    media_res = media.stop() if media else None
+    app_res = applog.stop(args.appliance_log_settle_s) if applog else None
+    la1 = os.getloadavg()[0]
+    e = ENGINES[name]
+    fed_s = len(pcm_all) / 32000.0 + args.tail_s
+    engine_cpu_cores = obs["cpu_to_eof_s"] / obs["feed_wall_s"] if obs["cpu_to_eof_s"] is not None else None
+    media_cores = (media_res or {}).get("cpu_core_s_per_s") or 0.0
+    other = None
+    if obs["host_busy_cores"] is not None and engine_cpu_cores is not None:
+        other = obs["host_busy_cores"] - engine_cpu_cores - (obs["harness_cores"] or 0) - media_cores
+    rec = {
+        "schema": "oab-asr-spike-result/1", "run_id": rid, "label": args.label,
+        "utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "host": HOST, "spike_rev": REV, "code_sha256": CODE, "model_sha256": mhash,
+        "model_files_not_in_fetch_list": unlisted, "engine": name, "engine_type": e["type"], "role": e["role"], "licence": e["licence"],
+        "engine_cmd": " ".join(shlex.quote(c) for c in cmd).replace(CACHE, "$ASR_SPIKE_CACHE"),
+        "threads": threads, "cpus_pinned": args.cpus or None,
+        "media_cpus_pinned": (args.media_cpus or None) if args.media_load else None,
+        "declared_revises": obs["ready"].get("revises"),
+        "punct_mode": args.punct_mode if e.get("punct") else None,
+        "endpoint_rules_s": [args.rule1, args.rule2, args.rule3] if e["type"] == "sherpa" else None,
+        "pacing": "real-time wall clock, 10 ms blocks, absolute schedule",
+        "items": [i["id"] for i in items], "kind": items[0]["kind"],
+        "category": items[0].get("category"), "synthetic": any(i.get("synthetic") for i in items),
+        "audio_s": round(audio_s * long_loops, 3), "tail_s": args.tail_s, "loops": long_loops,
+        "media_load": media_res, "appliance": app_res, "exit": obs["exit"], "load_s": obs["load_s"],
+        "rtf": round(obs["stats"].get("engine_compute_s", float("nan")) / fed_s, 4) if obs["stats"] else None,
+        "cpu_core_s_per_audio_s": round(obs["cpu_stream_s"] / fed_s, 4) if obs["cpu_stream_s"] is not None else None,
+        "cpu_basis": "ready to process exit (includes post-EOF backlog)",
+        "cpu_core_s_per_audio_s_to_eof": round(obs["cpu_to_eof_s"] / fed_s, 4) if obs["cpu_to_eof_s"] is not None else None,
+        "eof_to_last_text_s": obs["eof_to_last_text_s"], "eof_to_exit_s": obs["eof_to_exit_s"],
+        "peak_rss_mb": round(obs["peak_rss_mb"], 1), "rss_ready_mb": round(obs["rss_ready_mb"], 1),
+        "rss_eof_mb": round(obs["rss_eof_mb"], 1), "rss_drift_mb": round(obs["rss_eof_mb"] - obs["rss_ready_mb"], 1),
+        "engine_stats": obs["stats"], "bad_stdout_lines": obs["bad_lines"],
+        "pacing_late_ms_max": obs["pacing_late_ms_max"], "pacing_late_over_20ms": obs["pacing_late_over_20ms"],
+        "host_other_load_cores": round(other, 2) if other is not None else None,
+        "loadavg_1m": [la0, la1], "flags": [],
+    }
+    if other is not None and other > args.contended_cores:
+        rec["flags"].append("HOST_CONTENDED")
+    if obs["pacing_late_over_20ms"]:
+        rec["flags"].append("PACING_LATE")
+    if obs["exit"] != 0:
+        rec["flags"].append("ENGINE_EXIT_NONZERO")
+    if media_res and not media_res.get("kept_realtime", False):
+        rec["flags"].append("MEDIA_LOAD_MISSED_REALTIME")
+    if media_res and args.cpus and args.media_cpus and not (cpuset(args.cpus) & cpuset(args.media_cpus)):
+        rec["flags"].append("MEDIA_ON_SEPARATE_CORES")  # no CPU contention between engine and media was possible
+    if app_res and app_res["frames_dropped_total_new"]:
+        rec["flags"].append("APPLIANCE_FRAMES_DROPPED")
+    if app_res and app_res["encoder_stopped_events"]:
+        rec["flags"].append("APPLIANCE_ENCODER_STOPPED")
+    if max(obs["eof_to_last_text_s"] or 0, obs["eof_to_exit_s"]) > args.eof_backlog_s:
+        rec["flags"].append("BACKLOG_AT_EOF")
+    if unlisted and ENGINES[name]["type"] == "sherpa":
+        rec["flags"].append("MODEL_NOT_IN_FETCH_LIST")
+
+    transcript = {"run_id": rid, "events": obs["texts"]}
+    if items[0]["kind"] == "speech":
+        ref_words, ref_ends, refs = [], [], []
+        off = 0.0
+        for _ in range(long_loops):
+            for i in items:
+                ref, w, en = load_ref(i)
+                refs.append(ref)
+                ref_words += w
+                ref_ends += [x + off for x in en]
+                off += len(read_wav16(i["audio_path"])) / 32000.0
+        verified = all(refs_tool.verified(r) for r in refs)
+        rec["reference"] = reference_block(items, refs)
+        if not verified:
+            rec["flags"].append("REFERENCE_NOT_HUMAN_VERIFIED")
+        if long_loops == 1:
+            sc = metrics.score_speech(obs["texts"], ref_words, ref_ends)
+            windows = None
+        else:
+            sc, windows = score_long(obs, ref_words, ref_ends, audio_s, long_loops, args.window_s, args.long_lag_window_s)
+        rec.update({
+            "word_lag_s": summarise_lags(sc["lags"]), "first_appearance_lag_s_p50": metrics.pct(sc["first_lags"], .5),
+            "word_lags_ms": [round(x * 1000) for x in sc["lags"]],
+            "display_stable_lag_s": summarise_lags(sc["display_lags"]),
+            "display_stable_lags_ms": [round(x * 1000) for x in sc["display_lags"]],
+            "wer": round(sc["wer"], 4) if sc["wer"] is not None else None, "ref_words": sc["ref_words"],
+            "sub": sc["sub"], "del": sc["del"], "ins": sc["ins"], "matched_words": sc["matched"],
+            "revisions_words": sc["revisions_words"], "revisions_display": sc["revisions_display"],
+            "text_updates": sc["updates"], "has_punct": sc["has_punct"], "has_mixed_case": sc["has_mixed_case"],
+            "windows": windows, "long_alignment": sc.get("alignment"),
+        })
+        transcript["display"] = sc["display"]
+        if obs["ready"].get("revises") is False and sc["revisions_display"]:
+            rec["flags"].append("UNDECLARED_REVISIONS")
+        if windows:
+            rec.update(drift(windows))
+            ser = [(t, r) for t, _c, r in obs["series"] if t > 60]
+            if len(ser) > 1 and ser[-1][0] > ser[0][0]:
+                rec["rss_slope_mb_per_h"] = round((ser[-1][1] - ser[0][1]) / (ser[-1][0] - ser[0][0]) * 3600, 2)
+    else:  # nonspeech or lyrics: every displayed word counts; summarize.py reports lyrics apart
+        sc = metrics.score_nonspeech(obs["texts"])
+        rec.update({"false_words": sc["false_words"],
+                    "false_words_per_10min": round(sc["false_words"] / (audio_s * long_loops) * 600, 2),
+                    "text_updates": sc["updates"]})
+        transcript["display"] = sc["display"]
+    if obs["series"]:
+        rec["rss_series_mb"] = [[round(t), round(r, 1)] for t, _c, r in obs["series"][:: max(1, len(obs["series"]) // 400)]]
+    tp = os.path.join(private, rid + ".transcript.json")
+    json.dump(transcript, open(tp, "w"))
+    rec["transcript_file"] = os.path.relpath(tp, outdir)
+    return rec
+
+
+def score_long(obs, ref_words, ref_ends, loop_s, loops, window_s, lag_window_s=30.0, force_per_loop=False):
+    """Long run: one full alignment while that is affordable (about 20M cells).
+    Beyond that (a 3 h run), align loop by loop, in order: loop k's reference
+    is aligned against the hypothesis words not yet used whose first
+    appearance is before the loop's end + lag_window_s, with hypothesis words
+    after the best end left free for loop k+1 (metrics.align_prefix). A word
+    shown up to lag_window_s after its loop ends therefore keeps its lag, so
+    lag drift does not push the largest lags out of the sample; a word later
+    than that is lost to the error count (and a lag that large fails the budget
+    anyway). The row records which method was used in long_alignment."""
+    tl = metrics.Timeline()
+    for t, seg, _f, text in obs["texts"]:
+        tl.apply(t, seg, text)
+    hyp, since, first, dsince = tl.words, tl.flat("since"), tl.flat("first"), tl.flat("dsince")
+    per = len(ref_words) // loops
+    lags, first_lags, lag_at, dlags = [], [], [], []
+    S = D = I = 0
+    full = len(ref_words) * max(1, len(hyp)) <= 2e7 and not force_per_loop  # full alignment while it costs < ~30 s of Python
+    if full:
+        S, D, I, pairs = metrics.align(ref_words, hyp)
+        for r, h in pairs:
+            lags.append(since[h] - ref_ends[r]); first_lags.append(first[h] - ref_ends[r]); lag_at.append(ref_ends[r])  # noqa: E702
+            dlags.append(dsince[h] - ref_ends[r])
+    cursor = 0
+    for k in range(0 if full else loops):
+        last = k == loops - 1
+        rw, re_ = ref_words[k * per:(k + 1) * per], ref_ends[k * per:(k + 1) * per]
+        if last:
+            rw, re_ = ref_words[k * per:], ref_ends[k * per:]
+            hidx = list(range(cursor, len(hyp)))
+            s_, d_, i_, pairs = metrics.align(rw, [hyp[j] for j in hidx])
+            used = len(hidx)
+        else:
+            hi = (k + 1) * loop_s + lag_window_s
+            end = cursor
+            for j in range(cursor, len(hyp)):
+                if first[j] < hi:
+                    end = j + 1
+            hidx = list(range(cursor, end))
+            s_, d_, i_, pairs, used = metrics.align_prefix(rw, [hyp[j] for j in hidx])
+        cursor += used
+        S += s_; D += d_; I += i_  # noqa: E702
+        for r, h in pairs:
+            lags.append(since[hidx[h]] - re_[r]); first_lags.append(first[hidx[h]] - re_[r]); lag_at.append(re_[r])  # noqa: E702
+            dlags.append(dsince[hidx[h]] - re_[r])
+    windows = []
+    series = obs["series"]
+    nwin = int((loop_s * loops) // window_s) + 1
+    for w in range(nwin):
+        a, b = w * window_s, (w + 1) * window_s
+        lw = [x for x, at in zip(lags, lag_at) if a <= at < b]
+        dw = [x for x, at in zip(dlags, lag_at) if a <= at < b]
+        rs = [r for t, _c, r in series if a <= t < b]
+        cs = [(t, c) for t, c, _r in series if a <= t < b and c is not None]
+        cps = (cs[-1][1] - cs[0][1]) / (cs[-1][0] - cs[0][0]) if len(cs) > 1 and cs[-1][0] > cs[0][0] else None
+        windows.append({"from_s": a, "lag": summarise_lags(lw), "dlag": summarise_lags(dw),
+                        "rss_mb_last": round(rs[-1], 1) if rs else None,
+                        "cpu_cores": round(cps, 3) if cps is not None else None})
+    sc = {"lags": lags, "first_lags": first_lags, "display_lags": dlags, "wer": (S + D + I) / len(ref_words) if ref_words else None,
+          "ref_words": len(ref_words), "sub": S, "del": D, "ins": I, "matched": len(lags),
+          "revisions_words": tl.rev_words, "revisions_display": tl.rev_display, "updates": tl.updates,
+          "display": tl.display(), "has_punct": None, "has_mixed_case": None,
+          "alignment": "full" if full else f"per-loop, in order, lag window {lag_window_s:g} s"}
+    d = tl.display()
+    sc["has_punct"] = any(c in d for c in ".,?!")
+    sc["has_mixed_case"] = any(c.islower() for c in d) and any(c.isupper() for c in d)
+    return sc, windows
+
+
+def main():
+    global HOST, REV, CODE
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--corpus", required=True)
+    ap.add_argument("--engines", required=True, help="comma list; known: " + ", ".join(ENGINES))
+    ap.add_argument("--threads", default="1,2,4")
+    ap.add_argument("--items", default="", help="comma list of corpus item ids (default: all)")
+    ap.add_argument("--out", default=os.path.join(SPIKE, "results"))
+    ap.add_argument("--label", default="")
+    ap.add_argument("--cpus", default="", help="taskset CPU list for the engine, e.g. 2-5")
+    ap.add_argument("--media-load", action="store_true", help="run 2x D25 opusenc pipelines during every run")
+    ap.add_argument("--media-streams", type=int, default=2)
+    ap.add_argument("--media-cpus", default="", help="taskset CPU list for the media load")
+    ap.add_argument("--tail-s", type=float, default=2.0)
+    ap.add_argument("--punct-mode", choices=["every", "endpoint"], default="every")
+    ap.add_argument("--rule1", type=float, default=2.4)
+    ap.add_argument("--rule2", type=float, default=1.2)
+    ap.add_argument("--rule3", type=float, default=20.0)
+    ap.add_argument("--allow-unverified-refs", action="store_true",
+                    help="score against references not marked human_verified (every result is flagged)")
+    ap.add_argument("--contended-cores", type=float, default=0.5,
+                    help="flag HOST_CONTENDED when other processes used more than this many cores on average")
+    ap.add_argument("--long-hours", type=float, default=0, help="loop the --items audio for this long in ONE engine process")
+    ap.add_argument("--window-s", type=float, default=600)
+    ap.add_argument("--long-lag-window-s", type=float, default=30.0,
+                    help="per-loop alignment of very long runs: how late after its loop a word may become final and still be scored")
+    ap.add_argument("--eof-backlog-s", type=float, default=1.0,
+                    help="flag BACKLOG_AT_EOF when the last text, or the engine's exit, comes more than this long after end of input")
+    ap.add_argument("--appliance-log", default="",
+                    help="file the running appliance media process's JSON log is appended to; frame drops and encoder "
+                         "stops in each run's window are recorded (criterion 3)")
+    ap.add_argument("--appliance-log-settle-s", type=float, default=3.0)
+    args = ap.parse_args()
+
+    spike_results = os.path.join(SPIKE, "results")
+    if inside(args.out, REPO) and not inside(args.out, spike_results):
+        sys.exit(f"run.py: REFUSING --out {args.out}: inside the repository but not under {spike_results} "
+                 f"(the only git-ignored place for results, transcripts and engine stderr)")
+    HOST, REV, CODE = host_facts(), repo_rev(), code_hashes()
+    engines = [x for x in args.engines.split(",") if x]
+    for n in engines:
+        if n not in ENGINES:
+            sys.exit(f"run.py: unknown engine {n}")
+    threads = [int(x) for x in args.threads.split(",") if x]
+    items = load_corpus(args.corpus, [x for x in args.items.split(",") if x])
+    speech = [i for i in items if i["kind"] == "speech"]
+    for i in speech:
+        if not i.get("ref_path"):
+            sys.exit(f"run.py: speech item {i['id']} has no reference timing file")
+        ref = load_ref(i)[0]  # refuses an unbound (no audio sha256), mismatched or invalid reference outright
+        if not refs_tool.verified(ref) and not args.allow_unverified_refs:
+            sys.exit(f"run.py: REFUSING - {i['ref_path']} is not a human-verified reference.\n"
+                     f"  Correct it (tools/refs.py labels -> edit in Audacity -> tools/refs.py import --draft DRAFT --verified-by NAME),\n"
+                     f"  or pass --allow-unverified-refs to get results that are flagged REFERENCE_NOT_HUMAN_VERIFIED.")
+    os.makedirs(args.out, exist_ok=True)
+    private = os.path.join(args.out, "private")
+    os.makedirs(private, exist_ok=True)
+    HOST["pip_freeze"], HOST["sherpa_onnx_version"] = pip_freeze()  # as installed now, not at fetch time
+    run_tag = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+    jl = os.path.join(args.out, f"results-{run_tag}.jsonl")
+    if args.long_hours > 0:
+        if len({i["kind"] for i in items}) != 1:
+            sys.exit("run.py: --long-hours needs items of one kind")
+        loop_s = sum(len(read_wav16(i["audio_path"])) / 32000.0 for i in items)
+        loops = max(1, round(args.long_hours * 3600 / loop_s))
+        plan = [(n, t, items, loops) for n in engines for t in threads]
+    else:
+        plan = [(n, t, [i], 1) for n in engines for t in threads for i in items]
+    for n, t, its, loops in plan:
+        print(f"[run] {n} threads={t} items={[i['id'] for i in its]} loops={loops}"
+              f"{' +media-load' if args.media_load else ''}", file=sys.stderr, flush=True)
+        rec = one(args, n, t, its, args.out, private, run_tag, loops)
+        with open(jl, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        lag = rec.get("word_lag_s") or {}
+        print(f"      lag p50={lag.get('p50')} p95={lag.get('p95')} wer={rec.get('wer')} "
+              f"false/10min={rec.get('false_words_per_10min')} cpu={rec['cpu_core_s_per_audio_s']} rtf={rec['rtf']} "
+              f"rss={rec['peak_rss_mb']} flags={rec['flags']}", file=sys.stderr, flush=True)
+    print(jl)
+
+
+HOST, REV, CODE = {}, None, {}
+if __name__ == "__main__":
+    main()

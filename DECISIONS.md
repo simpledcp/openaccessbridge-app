@@ -1375,3 +1375,680 @@ network with `deploy/docker/daemon.json` in force; that arrangement, the
 systemd units, and real NICs remain unexercised, as does every hardware blocker
 in BLOCKERS.md. What changed is the size of the gap: it is now "the host
 namespace and real hardware", not "the entire network posture".
+
+## D47 — Live transcription of the HI feed is a labelled, voluntary fallback, never captions (PROPOSED)
+
+> **PROPOSED — awaiting product-owner sign-off.** Nothing in this record is
+> built, and nothing in the appliance has changed because of it: no Go code, no
+> unit, no profile flag, no patron string. It is the Phase 0 output of the
+> live-transcription research, `docs/research/live-transcription.md` ("the
+> report" below), and every default in it is a proposal until the gate below is
+> signed. Where this record and the report differ, this record is newer; the
+> report carries an errata block listing each difference, and each one is also
+> flagged *(departs from the report)* where it appears below.
+>
+> **Evidence labels** are the report's (its "Evidence labels" table): [M]
+> measured, [P] published by a vendor, paper or standard, [R] a fact about this
+> repo with a file and line, [E] an estimate that says whose and from what, [U]
+> could not be verified. Every [M] here is on the dev host (an i7-5820K, CPU
+> only) unless it says otherwise; none is on target hardware.
+>
+> **The dev-host harness baseline (2026-12-11).** After the report was written,
+> the Phase 1 harness in `spikes/asr/` was run on the dev host, reviewed, fixed
+> and run again: `spikes/asr/BASELINE.md`, 111 runs (the first, 97-run baseline
+> is superseded), compute included, real-time paced, three
+> clean speech clips and four synthetic non-speech clips, **every word timing a
+> machine draft that no person has checked**. Its figures are cited below as
+> [M, dev host, unverified refs]. They show how the candidates behave relative to
+> each other on one machine. They are **not** evidence for or against this
+> record's budget or any go criterion — except where a figure depends on
+> neither the hardware nor the reference, such as words written on synthetic
+> non-speech, which is stated as a dev-host result — and they changed several
+> statements this record made before it existed — chiefly that the primary candidate's
+> punctuation model rewrites text already on screen (budget section).
+
+**The Phase 0 gate — what sign-off means.** Three things, each written down by
+the person who owns it:
+
+1. The product owner accepts automatic transcription of the HI feed as a
+   **labelled, voluntary fallback for films with no authored caption track** —
+   one that never replaces authored captions, is never presented as them, and
+   is never advertised as captioning.
+2. The product owner sets the Phase 1 accuracy pass threshold (OPEN item (e)
+   below) **before** any Phase 1 run. A threshold chosen after seeing the results
+   is not a gate.
+3. The owner of the brief accepts the guardrail #1 reading below. If that is the
+   same person as the product owner, one signature covers both; they stay two
+   lines because they are two questions.
+
+Signing also accepts the defaults for OPEN items (a), (b), (c), (d) and (f)
+below, unless the owner writes a different choice next to the item. Item (e)
+has no default to accept: it must be written. The engine-child contract and the
+IPC shapes further down are **provisional design notes**, not decisions; Phase 2
+records them in its own decision once Phase 1 has chosen an engine, and signing
+D47 does not lock them in.
+
+**What was asked.** Can the appliance give patrons text for films that have NO
+caption track by transcribing the HI feed live — latency first, D-Cinema
+conventions kept as closely as possible? What this record proposes: yes, as a
+separately named, separately budgeted, off-by-default fallback, with the engine
+chosen only after Phase 1 measures the candidates on target hardware. **Nothing
+measured so far supports choosing an engine**, and nothing measured approaches
+the accuracy live broadcast captioning is held to.
+
+**Guardrail #1, and the reading this record proposes.** `buildplan.md:31`:
+"Captions come from the server-side ST 430-10/ST 430-11 path, never from the
+auditorium IR/RF emitter. Reverse-engineering Dolby/USL/QSC/Sony receiver
+protocols is explicitly out of scope as the initial path and is not assumed
+anywhere in this plan." Guardrails 1–6 are "lifted directly from the brief and
+treated as invariants throughout" (`buildplan.md:29`), so no decision record can
+narrow one on its own.
+
+- *Strict reading:* every piece of text a patron reads during a film must come
+  from ST 430-10/-11. Under it ASR is forbidden, and this record stops at
+  Phase 0.
+- *Narrow reading:* the guardrail fixes where CAPTIONS come from, and what it
+  forbids is the emitter and receiver-protocol reverse engineering.
+- **Proposed, pending the brief owner's sign-off: the narrow reading, and only
+  on three conditions that keep it honest.** (1) The output is not captions in
+  name, in code or on the wire: grade "Automatic transcript", a track kind whose
+  `IsCaption()` is false, and it never makes `CaptionReady()` true
+  (`internal/model/captionlink.go:117-124`). (2) Its source is the processor's
+  HI output, read through the appliance's own audio input — not the emitter's
+  RF/IR signal, not any receiver protocol. (3) The authored ST 430-10/-11 path
+  always wins when it has a track (activation, below). If the brief owner
+  prefers the strict reading, the feature does not proceed and nothing else
+  here matters.
+- **What this reading rests on, said plainly.** It works mainly by declaring the
+  output not-captions, so that a guardrail about where captions come from does
+  not reach it. Condition (2) is a difference of tap point, not of source: the
+  HI output being tapped is usually the same signal that feeds the IR/RF
+  emitter [E]. Guardrail #3 (`buildplan.md:33`) makes consumer analog input a
+  supported audio path; it says nothing about that input as a source of text,
+  and is not cited as support. The brief owner should sign knowing this.
+- Guardrails #5 (no persistence) and #7 (no silent degradation) apply to the
+  transcript in full. Nothing in this record relaxes either.
+
+**The ASR latency budget is separate from D9, and so is its metric.** D9's
+400 ms target / 500 ms warning (`DECISIONS.md:84`) stays the budget for authored
+captions. No offline ASR measured meets it at p90, even on the dev host and
+even before the hop to the phone (lowest engine-output p90 in the harness
+baseline: 0.61 s, Nemotron 3.5 at 160 ms [M, dev host, unverified refs]), so
+ASR gets its own:
+
+- **Metric — word lag:** from the END of a spoken word at the HI input, per a
+  human-verified word-timing reference, to that word being visible on the
+  patron's phone, with audio fed at real-time pace so compute, queueing and
+  fan-out are all included. This is **stricter than** FCC 47 CFR
+  79.1(k)(2)(vi), which stops at the program origination point; it is more
+  favourable than 79.1(j)(2)(ii), which wants text when speech BEGINS, by about
+  one word's duration. That choice is deliberate (a word cannot be recognised
+  before it is spoken) and is stated so nobody mistakes it for the FCC's measure.
+- **Budget (proposed): word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s**, on target hardware,
+  under media load, with punctuation and casing INCLUDED in the measured
+  configuration. An ALL-CAPS unpunctuated stream does not count as meeting it:
+  FCC 79.1(j)(2)(i) asks for "appropriate punctuation and capitalization", and
+  the Zipformer candidate produces neither without a second model.
+- **A greedy transducer alone only appends; with the punctuation model it does
+  not** *(departs from the report, §3.5)*. The transducers' own words were never
+  revised in any run [M, dev host, `greedy_search`; and 0 word revisions in
+  every harness-baseline row], so for a bare transducer a word is final once
+  the next word starts. But the budget requires punctuation and casing, and the
+  Zipformer gets them only from a separate online punctuation model, which
+  **rewrites text already on screen**: 34 casing or punctuation changes to shown
+  words across the three clips, and 369 in a 10-minute continuous run, with one
+  word re-cased or re-punctuated 18.5 s after it was spoken [M, dev host,
+  unverified refs; `--punct-mode every`, which re-punctuates the whole open
+  segment on every update]. So:
+  - **Criterion 1 is judged on display-stable lag for any configuration that
+    rewrites shown text**: the clock stops when the word, with its casing and
+    punctuation, stops changing. For Zipformer+punct that figure is 0.63–0.64 s p50 /
+    1.59–1.68 s p95 on clips, but **3.14 s p95 in continuous running** (3.27 s
+    with the 20 s forced reset off) — over the proposed 2.5 s [M, dev host,
+    unverified refs]. Its word-only lag (0.82–0.84 s p95) is not the criterion-1
+    figure.
+  - **A punctuation commit (freeze) policy is required before Phase 1** can
+    judge Zipformer+punct: for example, punctuate only words at least N words
+    behind the tail and never touch them again. Phase 1 measures it with the
+    policy on. `--punct-mode endpoint` is not that policy: it shows no
+    punctuation until the segment ends, then rewrites the segment at once.
+  - The configuration must declare `revises:true` in the engine contract below,
+    or the contract's check must cover display text (casing and punctuation),
+    not only words.
+  - Nemotron EN made 0 display revisions; its display-stable p95 (1.33–1.54 s
+    against 1.01–1.23 s word lag, 1–4 threads) is a comma or full stop attaching to the
+    newest word one update later, not a rewrite [M, dev host, unverified refs].
+  - An engine that revises words (Whisper with overlapping windows, Moonshine)
+    likewise reports lag at the point a word stops changing, against the same
+    budget. sherpa-onnx hotwords need modified beam search, which loses the
+    append-only property; hotwords are out of v1 for that reason.
+- ASR lag **never feeds `Controller.OverBudget`**
+  (`internal/caption/controller.go:345`); it raises its own
+  `asr_lag_over_budget`. The appliance cannot measure word lag in service — it
+  has no reference for where a word ended — so the in-product `lag_ms` is an
+  estimate from tap arrival to emission, labelled as such, and never reported
+  as word lag.
+
+**The current estimate, labelled for what it is.** Streaming transducer on an
+N100: **~1.0–1.1 s p50 / ~1.8–1.9 s p90 — UNMEASURED on N100** [E]. Best Whisper
+(tiny.en, 2 s chunks, Silero VAD): ~1.9 s p50 / ~2.85 s p90 [E] — about
+1.5–1.8× worse, and its p90 is already above the proposed p95 budget. Both rest
+on contended dev-host data (an i7-5820K with a 1-minute load of 4–12 from other
+work; 4 threads ran slower than 2) and on a word-timing reference nobody has
+validated: against a second reference the same transducer runs give less than
+half the lag (0.44–0.48 s p50 instead of 0.98–1.08 s). These estimates are kept
+as the planning figures, labelled [E]; Phase 1 replaces all of it.
+
+What the harness baseline adds, [M, dev host, unverified refs], compute
+included, lag to engine output (the hop to the phone is not in it):
+
+| Engine | Threads | Word lag p50 / p95 | Display-stable p95 |
+|---|---|---|---|
+| Zipformer+punct | 1–4 | 0.59–0.60 / 0.83–0.84 s | 1.59–1.60 s clips; **3.14 s continuous** (2 threads) |
+| Nemotron EN 560 | 1 | 0.74 / 1.23 s | 1.54 s |
+| Nemotron EN 560 | 2–4 | 0.53–0.60 / 1.01–1.08 s | 1.33–1.40 s |
+| Nemotron 3.5 160 | 2–4 | 0.37–0.41 / 0.69–0.73 s | 0.85–0.89 s (not eligible: punctuation partial) |
+| Nemotron 3.5 560 | 2–4 | 0.61–0.66 / 1.02–1.07 s | 1.28–1.31 s (not eligible: punctuation partial) |
+| whisper tiny.en + Silero VAD, 2 s chunks | 2 / 4 | 1.60 / 2.63 s; 1.21 / 2.23 s | same |
+| whisper base.en + Silero VAD, 2 s chunks | 4 | 1.72 / 2.73 s | same |
+
+- **Why these sit near the low end, not near ~1.0–1.1 s.** The baseline's
+  references are machine drafts by Parakeet, the same family as the "second
+  reference" above that gave 0.44–0.48 s compute-excluded; adding compute gives
+  the harness's 0.55–0.60 s for the Zipformer, so the two agree. That agreement
+  is not a validation — both are machine references — and the planning estimate
+  deliberately takes the conservative (whisper-alignment) end and adds an
+  unknown N100 and the fan-out hop. Which end is right is what Phase 1's
+  human-verified timings settle.
+- **The Whisper ratio, measured:** about 2.0× the transducers at p50 at
+  4 threads (tiny.en 1.21 s against ~0.59 s) and about 2.7× at 2 threads, and
+  2.7–3.2× at p95 (2.23–2.63 s against ~0.83 s) [M, dev host, unverified refs],
+  against the planning estimate of ~1.5–1.8× [E]. Both are kept; the ranking is
+  the same.
+- Lag is pooled over the words an engine matched to the reference; words it got
+  wrong or dropped have no lag, which flatters engines with more errors
+  (whisper tiny.en matched 217 of 248 words, base.en 226, the Zipformer 233).
+
+**Naming and labelling.** OPEN item (a); the default is safe, and it is what
+this record uses throughout.
+
+- **Patron-facing grade: "Automatic transcript."** Never "captions", "closed
+  captions" or "subtitles". "Captions" means caption-grade content in this repo
+  (`buildplan.md:317-320`, D40), and 28 CFR 36.303(g)(1)(v) defines closed movie
+  captioning as dialogue AND non-speech information. ASR output has no speaker
+  identification and no sound or music cues.
+- **The hint says what is missing**, per D40's rule. Proposed: "Computer-generated
+  from the film's audio. Will contain errors, and runs a second or more behind
+  the speech. Speakers, music and sound effects are not shown. Songs and
+  non-English speech may be missing or wrong. [...] means some audio was
+  skipped." It is shown before the patron opts in, and as a non-dismissible
+  badge for as long as transcript text is on screen. "Will", not "may": dev-host
+  WER was 7–15% on clean read speech and 12% in continuous running [M, dev host,
+  unverified refs], and film dialogue over music has not been measured. The
+  final wording is **open** and is settled by the Phase 4 usability session.
+- **Losses disclosed, not fixed, in v1:** sung lyrics (the music gate that stops
+  hallucination also removes real lyrics), foreign-language dialogue (every
+  candidate is English-only and will render it as confident English nonsense;
+  DCMP 604's `[speaking <Language>]` needs language identification nobody has, so
+  that rule is dropped), speaker attribution (a line spoken before a cut appears
+  after it; roll-up merges speakers; an engine endpoint gives a plain line break,
+  never `>>`), overlapping speakers, and character names. ASR is below the
+  plan's own "accessibility-critical caption rendering subset"
+  (`buildplan.md:1036`), and the label says so by saying what is missing.
+- Internal identifiers match the name: `TrackLiveTranscript`,
+  `live_transcription_active`, `TranscriptionReady`.
+- **Today's page would mislabel it.** `renderGrade` in the working-tree
+  `internal/web/assets/patron.js` says "Subtitles — this show has no
+  closed-caption track…" whenever `caption_grade` is false. An explicit
+  transcript branch keyed on a new `source` field must come before that check.
+  That is Phase 4 work, rebased on whatever the patron page is then; the
+  uncommitted patron edits in the tree today are not touched by this record.
+
+**Presentation (proposed; built in Phase 4).**
+
+- **Three-row roll-up, base row at the bottom, justified by latency:** pop-on
+  would hold each phrase until it is complete, adding roughly a phrase length
+  (~2–4 s [E]). It is not justified by FCC receiver rules — 47 CFR 79.101 is a
+  TV decoder standard, none of Part 79 binds a cinema, and FCC practice treats
+  real-time captioning of prerecorded programming as second-best
+  (79.1(k)(2)(xvi)). Live transcription of a film is a stopgap, and is described
+  as one.
+- **D-Cinema, worded exactly:** the formatter **keeps the D-Cinema device
+  limits** — 3 lines, 30 characters per line (ISDCF Doc 9), ISO 8859-1,
+  bottom-aligned — while **the presentation model departs from D-Cinema**:
+  roll-up, not pre-timed pop-on. Nothing is emitted as ST 428-10. Characters
+  outside Latin-1 are mapped (curly quotes to straight, dashes to `-`/`--`,
+  ellipsis to `...`), and anything unmappable is dropped and counted. The
+  D-Cinema set also allows ♪; v1 never emits it, because it has no music or
+  sound tags, so an engine's ♪ (Whisper emits them) is dropped and counted
+  like any other unwanted character.
+- **Line layout happens on the client.** The server sends words and segment
+  boundaries; the client lays out lines for its actual width, with 30
+  characters as the target at the default size. Today's page caps `.caption`
+  at `max-width: 22ch` (`internal/web/assets/patron.css:53`, working tree), so
+  the 30-character target needs a CSS change in Phase 4. Server-composed rows would re-wrap at
+  large A+ sizes inside an `overflow: hidden` stage and silently lose the top of
+  the window — for exactly the low-vision deaf patrons who use A+
+  (`buildplan.md:505`).
+- **Screen readers get a separate, off-screen, append-only live region** that
+  announces only newly shown words; the visual window is `aria-hidden`. The
+  current stage is `aria-live="polite" aria-atomic="true"`, which would re-read
+  the whole window on every update.
+- **States (guardrail #7, D40):**
+
+  | State | Patron sees | Staff sees |
+  |---|---|---|
+  | Engine running, nothing transcribed for a while | "Nothing transcribed right now" (never a blank box: D40) | — |
+  | Low confidence / high noise | "Hard to hear — text may be unreliable" | `asr_low_confidence` |
+  | Running behind (estimate above a threshold, ~6 s [E]) | "Running behind" | `asr_lag_over_budget` |
+  | Skip to live | `[...]` in the text | `skipped_audio_ms` count |
+  | Engine died | the existing unavailable state | `asr_engine_failed` (critical only while ASR is the active source) |
+  | Authored captions failed, transcript substituting | "Closed captions are unavailable right now. An automatic transcript is shown instead." | the authored-caption failure, **still critical** |
+
+  The idle copy describes only the system *(departs from the report, which had
+  "Listening — no speech right now")*: the music gate removes speech under
+  music, and speech the model fails to decode produces no text, so the
+  appliance cannot know that nobody is talking and must never tell a deaf
+  patron so.
+
+  The low-confidence state is the only runtime signal of transcription quality.
+  Without it, garbled text during loud music would sit under the same badge as
+  good text, which guardrail #7 forbids. **Nothing yet shows that any candidate
+  can drive it.** It would come from the engine's per-token confidence (sherpa
+  exposes token probabilities) and the input qualifier's noise-floor estimate
+  (`internal/audio/qualifier/qualifier.go:9,47` — the qualifier has no SNR)
+  [E]; the harness emits and scores no confidence today. Phase 1 therefore
+  measures whether per-segment confidence separates bad text from good on the
+  corpus. If it does not for the chosen engine, this state cannot be built as
+  specified, guardrail #7 is not met for ASR, and the transcript is not shown
+  to patrons until another quality signal exists. That is a condition on
+  patron exposure, separate from the six engine go criteria.
+- Verbatim, mixed case, punctuated; no italics; no speaker or sound tags in v1.
+  Fast dialogue scrolls three rows away in 2–3 s, so a patron "show more lines"
+  option or a short in-memory scrollback (memory only, purged at show end) is in
+  Phase 4.
+
+**Activation: a `caption.SourceArbiter` in core, and the DCP always wins.**
+Evaluated on every caption-link state emission
+(`internal/caption/acsp/machine.go:982-986`).
+
+- **Eligible only when all of these hold:** the profile allows it and an
+  operator has enabled it; the engine is `ready`; the HI input is present and
+  its qualifier state is acceptable (`InputPresent`, `Quality`,
+  `internal/model/readiness.go:203-211`); the input is not synthetic
+  (`model.SyntheticDevice`, `readiness.go:241` — Whisper wrote text on test
+  tones [M]); and the language is one the loaded model supports (in v1, English
+  only: a non-English venue default makes ASR ineligible, with that reason
+  shown). Eligibility is **not** "HI stream `streaming`": that state comes from
+  counted RTP packets (D26) and would tie the transcript to HI audio being
+  served to patrons.
+- **…and one of three paths:**
+  1. ACSP is playing and the language is absent from the **composition-level**
+     RPL track set — not per reel, because an uncaptioned reel inside a captioned
+     film is usually credits or music [E], and D40's "No captions for this part
+     of the program" already covers it.
+  2. `OutputMode == disabled`, only under a policy flag that **defaults OFF**,
+     because trailers and ads arrive this way too.
+  3. No ACSP link at all: staff start it manually, with a D30-style
+     acknowledgement, and it ends at `ShowEnded`. With no link the appliance
+     cannot see the composition, so it **cannot detect** the real risk here — a
+     film that has an authored track, shown with no link. The safeguard is the
+     staff acknowledgement, which must say in words that this film has no
+     caption track and that the transcript is not captions.
+- **The DCP takes over at once.** A per-language owner is added to the hub
+  (`SetOwner(lang, source)` and a `PublishCueFrom` that refuses non-owners);
+  today `PublishCue` sets a language's kind from whatever cue arrives
+  (`internal/caption/fanout/hub.go:181-187`), so a late ASR update could relabel
+  a DCP-served language. The arbiter calls `SetOwner(L, "dcp")` before the
+  controller publishes, then `asr.stop`. ASR becomes eligible again only on a
+  composition change or Terminate Lease (`machine.go:678-689`).
+- ASR bypasses `Controller.LoadReel` (`internal/caption/controller.go:56`).
+
+**When an authored track FAILS, the failure stays the headline.** Paths 2 and 3,
+and a playlist that will not load (D40 `caption_rpl_unavailable`), can all put
+ASR on a film that DOES have authored captions *(departs from the report, §11,
+which named path 3 and the playlist only; path 2 is added)*. Then the venue's 28 CFR
+36.303(g)(2) duty is not being met, and ASR does not meet it. So:
+
+- the authored-caption failure **stays a critical warning** for as long as ASR
+  runs, and ASR running never clears, downgrades or hides it;
+- the patron copy says authored captions are unavailable and the transcript is
+  a **temporary substitute** (states table above);
+- ASR showings are **never listed or advertised as "captioning"**, including in
+  the 36.303(g)(8) notices. For a film with no caption track, ASR is voluntary
+  under (g)(2) and is not compliance; for a film with one, it is not compliance
+  either.
+- The effective-communication analysis (36.303(b)/(c)) belongs to the Phase 9
+  legal review and has not been done. CRTC 2026-98 and Ofcom's primary
+  guidelines were not read (bot-challenge pages); "no regulation requires ASR
+  labelling" is **not established**. The labelling here rests on §5.4, D40 and
+  guardrail #7. That is enough for this repo's own rules; whether any
+  regulation requires more is not established.
+
+**Engine choice is deferred to Phase 1.** The shortlist, with licence status as
+of 2026-12-11:
+
+| Role | Candidate | Licence | Status |
+|---|---|---|---|
+| Primary | sherpa-onnx streaming Zipformer-en 2023-06-26 int8 + online punctuation/casing model | Apache-2.0 per the model cards; **not reviewed** | Not cleared until reviewed: the punctuation model's licence comes only from its Hugging Face card, its training data was not reviewed, and neither archive has a publisher hash. Trained on LibriSpeech read speech only — its real accuracy risk. Needs a punctuation freeze policy before Phase 1 (budget section). |
+| Primary | Nemotron Speech Streaming EN 0.6B, 560 ms, int8 | NVIDIA Open Model License (2025-10-24) | Needs review: Notice file required; rights **terminate automatically** if a safety guardrail is bypassed; litigation termination, indemnity, export control. Likely N305-only [E] (OPEN item (c)). |
+| Licence fallback | Nemotron 3.5 ASR Streaming 0.6B, **560 ms export** | OpenMDW-1.1 | Permissive. The 160 ms export **fails criterion 2 on the dev host** — 2.22 core-s per audio-second (RTF 0.86) at 2 threads, 3.19 (RTF 0.59) at 4 [M, dev host] — so Phase 1 adds the 560 ms export as the likely fallback (1.00 core-s/s, RTF 0.41, at 2 threads; 8.1% WER on the clean clips [M, dev host, unverified refs]), and still runs the 160 ms export on the N100, because CPU scaling to the N100 is unknown in both directions (What is not proven). Punctuation and casing came back **partial** on some clips for both exports; since the budget requires them, the fallback may fail on that alone. |
+| Baseline | whisper.cpp tiny.en and base.en, Silero VAD | MIT for whisper.cpp; model-card licence tags disagree [U] | The comparison every reviewer will ask for. With 2 s chunks, each wrote the word "you" 7 times on the synthetic `music30` clip — Silero passed synthesised music as speech — about 140 false words per 10 minutes on that clip, against criterion 5's 1 [M, dev host]. |
+| Optional | Moonshine v2 streaming | MIT | Own C API; not a streaming model in sherpa-onnx; revises text. |
+| Measure only | Kroko 2025-08-06 | CC-BY-SA community; commercial tier sold separately | Not shippable by us as published. |
+| Measure only, licence-blocked | NeMo fast-conformer 480 ms export | NGC Terms of Use (NOT CC-BY) | Redistribution terms not read. |
+
+One correction to the report *(departs from the report, §6.1)*: the report
+says sherpa-onnx publishes only a 160 ms export of Nemotron 3.5 and that a
+larger-chunk export would be our own work. That is wrong. On 2026-12-11 the
+`sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11.tar.bz2`
+release asset answered HTTP 200 with 475,271,763 bytes; `spikes/asr/manifest.tsv`
+pins it and notes that 80, 320 and 1120 ms exports are also published. No export work
+is needed. It also changes the report's "net" licence conclusion: the
+Zipformer is no longer the only cheap candidate with a permissive licence —
+Nemotron 3.5 at 560 ms costs about the same as Nemotron EN on the dev host and
+is under OpenMDW-1.1 [M, dev host]. It is the size of a 0.6B model (RSS
+972–1000 MB for every Nemotron [M]), so whether it fits an N100 is the same
+open question as Nemotron EN's.
+
+**Build vs reuse, by layer.**
+
+| Layer | Decision |
+|---|---|
+| Inference (acoustic model, decoder) | **Reuse, never build.** sherpa-onnx C API with a pinned model, in a native child process. No training, no fine-tuning. |
+| Native packaging | **Reuse prebuilt** (OPEN item (d)): official sherpa-onnx and onnxruntime release archives pinned by sha256, mirrored offline, licences recorded. No decision forbids pinned prebuilt native binaries; the image already ships distro GStreamer (`deploy/docker/Dockerfile:75-82`) that D5 and D25 depend on. Building onnxruntime offline means vendoring its CMake-fetched dependencies under a Python build driver, and CI has no Python (D29). |
+| Python streaming servers (WhisperLiveKit, SimulStreaming, WhisperLive) | **Rejected for the appliance**: Python and torch at runtime, runtime model/VAD downloads, size, and debug flags that write content to disk. Test benches only. |
+| PCM tap, `pcm-tap.sock`, resampler | **Build.** |
+| `openaccessbridge-asr` supervisor, engine contract, stream policy | **Build** (pure Go, `CGO_ENABLED=0` as everywhere — `Makefile:32`). |
+| Formatter, roll-up, Latin-1 mapping | **Build.** Nothing off the shelf does it. |
+| Hub ownership, arbiter, readiness, warnings, invariants | **Build.** Testable in CI against a pure-Go fake engine before any model is chosen. |
+| Model delivery | **Build**: a signed model-bundle kind with a streaming verifier. Update payloads are capped at 512 MiB (`internal/update/bundle.go:60`) and read whole into RAM (`internal/update/service.go:177`). Unpacked, Nemotron EN is ~662 MB; its published archive is 463,945,051 bytes (HTTP 200, 2026-12-11). Which one a bundle carries is part of that design. It touches the path D32 treats as security-critical, so it gets its own decision and tests. |
+
+**A fourth process, with its own uid.** `openaccessbridge-asr`, supervised like
+the others (§3.5, `buildplan.md:156-171`), liveness as a fourth
+`ProcessLiveness` (`internal/model/readiness.go:245-266`).
+
+- **Never inside media or core.** An out-of-memory or a crash in a ~1 GB model
+  (Nemotron models: RSS 972–1000 MB [M, dev host]) must not be able to take HI delivery
+  or the caption lease with it. That is §3.5's reason for three processes,
+  applied to a fourth.
+- **Its own uid, and a primary group that is NOT `openaccessbridge`.** Core and
+  media both run as `openaccessbridge` (`deploy/systemd/openaccessbridge-{core,media}.service`),
+  and the root firewall helper's socket admits any peer whose PRIMARY gid is
+  `openaccessbridge` (`cmd/openaccessbridge-firewall/main.go:142`,
+  `internal/ipc/ipc.go:103-110`). A C++ inference runtime parsing audio is the
+  largest new attack surface in this plan; it must reach neither the raw-audio
+  socket of another process nor the firewall helper. asr gets a dedicated uid
+  and group *(departs from the report, §12.3, which gave it its own uid but not
+  a primary group other than `openaccessbridge`)*, and an invariant asserts
+  that asr cannot reach the firewall socket.
+- **Where asr's sockets live.** Not in `/run/openaccessbridge`: that directory
+  is `RuntimeDirectoryMode=0770` (`deploy/systemd/openaccessbridge-media.service:24-25`),
+  so a uid and group outside `openaccessbridge` cannot enter it. Adding
+  `SupplementaryGroups=openaccessbridge` to asr would let it in, but would also
+  give it filesystem access to the firewall socket (mode 0660,
+  `cmd/openaccessbridge-firewall/main.go:140`), leaving the primary-gid peer
+  check as the only barrier — rejected. Proposed instead: asr listens on every
+  socket it uses, in its own runtime directory (`/run/openaccessbridge-asr`,
+  owned by asr's uid and group); core and media connect in, reached by a
+  supplementary group on core and media, and asr admits them by their primary
+  gid. asr then never connects to anything. Phase 2 confirms it, and specifies
+  the compose equivalent (today all three containers share one tmpfs,
+  `deploy/docker/docker-compose.yml:184-186`).
+- **Transport:** a binary `pcm-tap.sock` for audio (48 kHz S16 mono is
+  96 KB/s; the JSON IPC's scanner caps lines at 1 MiB, `internal/ipc/ipc.go:363`),
+  resampled 3:1 inside asr. Control is `asr.configure|start|stop|status`
+  request/response in `internal/ipc/asr.go`; text goes to core as pushed
+  `asr.caption` messages, not by polling, because the 2 s status poll
+  (`cmd/openaccessbridge-core/status.go:29`) is far too slow. The report had asr
+  calling `Client.Send` (`ipc.go:440`) on a core socket; with asr listening and
+  core connecting in (above), asr pushes on the connection core opened, and
+  Phase 2 picks the framing.
+  `ASRConfig` carries `model_id` and `model_sha256`, and a mismatch is a refusal,
+  not a warning. `ASRState` carries counts only.
+- **The tap.** `StreamConfig.Tap` with a non-blocking `Offer`, placed beside
+  `s.deliver` (`internal/audio/pipeline/pipeline.go:282`) so it runs whether or
+  not `Delivery` is set. The queue is bounded (~0.5 s) and **drop-oldest, written
+  by us**: the existing `WritePCM` drops the NEWEST buffer
+  (`internal/audio/encode/stream.go:220-230`) and is not a model to copy. Any tap
+  drop forces the stream reset and `[...]` below. The tap registry lives on the
+  media manager so it survives `configure`.
+- **HI always wins.** asr runs with a lower `CPUWeight` and `Nice`, an
+  `AllowedCPUs` set that leaves at least one core to media, a capped thread
+  count and a `MemoryMax`. If media's `FramesDropped` rises while asr runs, asr
+  is stopped and says why. The transcript is the expendable one of the two.
+
+**The engine-child contract (stdin/stdout).** asr runs the engine as a child,
+following the D25 `gst-launch` pattern, so the Go binaries never link native
+code.
+
+- **stdin:** raw 16 kHz S16LE mono PCM, nothing else.
+- **stdout:** JSON Lines, one object per line, of three kinds:
+  - `{"t":"ready","engine":"…","version":"…","revises":false}` once at start.
+    `revises` declares whether the engine can change text it has already
+    emitted.
+  - `{"t":"text","seg":N,"a0":ms,"a1":ms,"text":"…","conf":x}` for each update,
+    where `seg` is the segment number, `a0`/`a1` its audio-time span, and `text`
+    the segment so far.
+  - `{"t":"stats","cpu_ms":…,"rss":…,"rtf":…}` periodically.
+  A child that declared `revises:false` and emits an update that is not a prefix
+  extension of the segment's previous text — **compared as displayed, casing
+  and punctuation included** — has broken the contract; that is counted and
+  warned, not silently accepted. A transducer with the separate punctuation
+  model rewrites casing and punctuation (budget section), so as measured it
+  must declare `revises:true` unless a freeze policy makes it append-only. The
+  spike's engine (`spikes/asr/engines/sherpa_engine.py`) speaks a different
+  stdout protocol (`ev`/`seg`/`final`/`text`; no `a0`/`a1`, no `conf`) and
+  declares `revises` once in its `ready` line, `true` when the punctuation
+  model is loaded, and the harness flags `UNDECLARED_REVISIONS` against that
+  declaration; this contract is what Phase 3's child implements. `conf` is only useful if Phase 1 shows confidence tracks errors
+  (states section).
+- **stderr is discarded, or reduced to an error class.** The 512-byte
+  `tailWriter` (`internal/audio/encode/stream.go:150,399-416`) must not be
+  reused: engine stderr can contain dialogue.
+- **Death:** the supervisor restarts the child with backoff and raises
+  `asr_engine_failed`; patrons see the existing unavailable state. The child has
+  no network and writes no files.
+- Model files are hashed by the supervisor before launch; the child is never
+  handed an unverified model.
+
+**Stream policy inside asr.**
+
+- **Endpoint and reset.** The research benchmarks ran with endpoint detection
+  OFF on 30–60 s clips. Proposed starting point: sherpa-onnx's default endpoint
+  rules (2.4 s trailing silence with nothing decoded, 1.2 s after decoded text,
+  20 s maximum utterance — the `from_transducer` defaults in the 2.0.4 Python
+  API [P, `sherpa_onnx/online_recognizer.py:202-204`]), the stream reset at each
+  endpoint, and a reset also at skip-to-live and at every composition boundary.
+  The harness baseline ran the Zipformer+punct with these rules for 10 minutes
+  in one process [M, 10 min, dev host, unverified refs; causes not isolated]:
+  - WER **12.2%**, against 7.7% for the same clips one per process. Turning
+    rule 3 off (300 s) gave 12.0%, so the 20 s forced reset is not the cause;
+    the clips were joined with no silence, rule-2 resets and carried state are
+    the remaining suspects.
+  - Word lag did not drift over the 10 minutes; CPU held at 0.69–0.71 cores.
+    Display-stable p95, by 2-minute window, was 2.63 s in the first window and
+    3.26–3.49 s in every later one: the first window is the low one, not the
+    start of an upward trend.
+  - RSS rose steadily, a slope of 44–57 MB/h. Ten minutes cannot tell a leak
+    from warm-up.
+  - The 3 h Phase 1 run measures errors near resets, RSS growth and lag drift,
+    and these defaults change on that evidence.
+- **Skip-to-live** is an explicit stream reset plus a visible `[...]` and a
+  `skipped_audio_ms` count, never a silent drop: a streaming model carries state
+  between chunks, and dropping audio mid-stream corrupts it.
+- **Verbatim, no word filter.** No hallucination string list and no profanity
+  filter: a filter would delete real dialogue silently, and a word list is a
+  content judgement the appliance has no business making. Hallucination is
+  handled upstream by gating (music/audio-event gating stays in v1, because the
+  non-speech evidence for transducers is synthetic), and is measured by Phase 1
+  criterion 5. Invented words, including invented profanity, are covered by
+  "Will contain errors" — disclosed, not hidden. Verbatim versus a profanity
+  filter is a content decision for the owner: OPEN item (f), default verbatim.
+  A Whisper mode, if one is ever added, needs its own decision on this.
+- **Cue ids: one per segment, and the previous segment is hidden explicitly**
+  *(departs from the report, §12.4, which had "one id per roll-up line" and
+  described the logging wrongly)*. The server does not know where the client
+  breaks lines, so the unit is the endpoint-delimited segment (at most ~20 s by
+  rule 3), and every update to a segment keeps its id. How the code behaves
+  today [R]: cue ids are `ResourceID@StartMS` (`internal/caption/fanout/hub.go:171`);
+  when one visible cue replaces another, the hub calls only
+  `Observe(newID, true)` (`hub.go:195-202`); and the tracker writes an event
+  only on a hide (`internal/logging/cuevisibility.go:76-100`). So an id per
+  update would **not** log per update; instead every id would pile up in the
+  tracker's `shown` map until `Blank()` at show end, which would then write
+  them all with show-end durations. One id per segment has the same leak,
+  because roll-up keeps earlier segments on screen and nothing hides them.
+  Therefore: the ASR path publishes an explicit hide of the previous segment's
+  id when a new segment starts (the event then records how long that segment
+  was the newest), or bypasses visibility tracking altogether; Phase 2 picks
+  one. The 3 h run counts the events and the map's size.
+- **The roll-up history lives on the client.** The hub holds one cue per
+  language (`hub.go:167-172`); it sends the current segment and its updates,
+  and the client keeps the earlier segments for the three rows and the
+  scrollback, in memory only. A patron who joins mid-show sees text from the
+  current segment on.
+
+**§9.4 content rules apply in full** (`buildplan.md:700-728`). Transcript text,
+hypotheses and audio buffers live in memory only and are purged at show end;
+no debug WAVs, no transcript files, engine debug off. The unit carries the
+existing hardening (`PrivateTmp`, `LimitCORE=0`) plus `MemorySwapMax=0` (swap is
+persistent disk), `PrivateNetwork=yes` and `RestrictAddressFamilies=AF_UNIX`.
+**None of these three is tested**: no unit in `deploy/systemd/` uses
+`PrivateNetwork` or `MemorySwapMax` today, and D46 runs containers, not
+systemd units, and never touches either directive. Phase 2 must confirm that
+asr's Unix sockets stay reachable under them, and must say how the compose
+service gets the same isolation — D46's containers share one network
+namespace, so the candidate is `network_mode: none` for the asr container with
+its sockets on a volume, also untested. Redaction is by key name
+(`internal/logging/redact.go:16-38`), so an error from parsing the child's
+JSONL, logged under `err`, could carry dialogue: an invariant plants transcript
+text through every error path, next to `TestInvariant_NoContentInLogs`
+(`internal/invariants/invariants_test.go:154`). Further invariants: four-process
+separation, asr cannot reach the firewall socket, ASR never sets caption
+readiness, and the DCP owner beats ASR.
+
+**Profile gating: two layers, kept apart.** Eligibility needs "the profile
+allows it AND an operator has enabled it", and those are different things.
+
+- **Profile permission** is a capability fixed per profile, like
+  `AllowPacketCapture` (`internal/deploy/profiles.go:35`, set per profile at
+  `:58`, `:76`, `:92`, `:111`). A profile that does not allow it can never serve
+  it, whatever an operator sets, short of a code or profile change.
+- **Operator enable** is a setting with a writer (the invariant that a setting
+  with a reader has a writer applies), with a per-profile default.
+
+Proposed (OPEN item (b)):
+
+| Profile | Permission (`AllowLiveTranscription`) | Operator-enable default |
+|---|---|---|
+| Lab | allowed | ON |
+| Booth Diagnostic | allowed | ON |
+| Patron-Facing | allowed | **OFF** |
+| Low-Cost Replacement | allowed | **OFF** |
+
+Said plainly, because it is a product decision and not a footnote: **in
+Patron-Facing and Low-Cost Replacement, v1 serves patrons a transcript only
+after an operator turns it on**, and until then the deployments where patrons
+actually are get nothing. "ON" in Lab and Booth Diagnostic means the setting
+starts on; the transcript still appears only when an activation path below
+holds. Booth Diagnostic is a shippable product (`profiles.go:65`) and has a
+patron client cap (D11: 25), so with this default anyone on its patron page
+can see the transcript once a path holds; the record does not assume a booth
+profile has no patrons. Low-Cost Replacement
+still cannot ship to a venue before Phase 9 (§12.4). If the owner prefers that
+the patron-facing profiles cannot serve it at all in v1, the permission column
+becomes "not allowed" there, and the consequence is "never, without a code
+change". `CaptionReady()` never becomes true from ASR; a separate
+`TranscriptionReady` sits beside it, and the pre-show checklist
+(`internal/readiness/checklist.go:215-232`) gains transcript items next to the
+caption ones.
+
+**OPEN items for the product owner, each with the default this record uses.**
+
+| # | Decision | Default | Consequence of the default |
+|---|---|---|---|
+| (a) | Patron-facing name | "Automatic transcript", with the missing-content hint | None to buildplan vocabulary; "captions" stays reserved for caption-grade content (§5.4, D40, 28 CFR 36.303(g)(1)(v)). |
+| (b) | On by default in Patron-Facing / Low-Cost Replacement? | Allowed by every profile; operator-enable default OFF in Patron-Facing and Low-Cost Replacement, ON in Lab and Booth Diagnostic (profile gating above) | In Patron-Facing and Low-Cost Replacement, v1 serves patrons only after an operator turns it on. |
+| (c) | Hardware SKU | N100; **N305 if Nemotron EN wins Phase 1** | Basis [E, this record's, from the dev-host harness]: Nemotron EN measured 1.04 core-s per audio-second at RTF 0.43 on 2 threads [M, dev host]. If the N100 is 2–2.5× slower than this host (the research's pessimistic track), that becomes ~2.1–2.6 core-s/s at RTF ~0.9–1.1 — over both criterion-2 caps, with little left for media. If the N100 matches this host, it fits. Which holds is unknown in both directions (AVX-VNNI against single-channel memory). |
+| (d) | Native packaging | Pin official prebuilt sherpa-onnx/onnxruntime archives by sha256, mirrored offline (days) | From source instead: about 3–5 more weeks [E]. |
+| (e) | Phase 1 accuracy pass threshold | **Phase 1 does not run until a threshold is recorded.** There is no numeric default. | Nothing is measured on the N100 until the owner writes a number. The result is reported next to the 98–99% live-caption norms (FCC worked example 99%, Ofcom NER 98%) whatever the threshold. |
+| (f) | Verbatim, or a profanity filter? | Verbatim: no word filter | Real profanity is shown as spoken, and profanity the engine invents is shown too, covered by the "Will contain errors" hint. A filter would silently delete real dialogue. |
+
+**The plan, with gates.** Effort is an estimate [E]: about 10–15 engineer-weeks
+to a lab-grade feature with prebuilt packaging. The phase table below sums to
+about 9–13.5 weeks; the remaining ~1 week is the long-show, analog-input and
+level tests (report §9.5). Overlapping Phases 1 and 2 shortens calendar time,
+not effort. Field validation waits on B3.
+
+| Phase | Work | Gate |
+|---|---|---|
+| 0 — this record (~2 days) | D47 | The three sign-offs at the top. |
+| 1 — measurement spike (2–3 weeks) | The harness in `spikes/asr/` (built; dev-host baseline in `spikes/asr/BASELINE.md`, re-run after its review's fixes: CPU counted to process exit and reported on speech items only, references bound to their audio by sha256 and refused when invalid even with `--allow-unverified-refs`, lyrics reported apart from criterion 5, and the appliance's `FramesDropped` read from the media log with `--appliance-log` — implemented, but not yet exercised, because no appliance ran under the baseline. Still missing: a spin-free CPU figure, because sherpa-onnx 2.0.4 exposes no spin control, and the cost of a C engine child, because the spike's sherpa child is Python). Idle N100 (check `avx_vnni` and memory configuration); load of 2× opusenc at 10 ms (D25), Pion SRTP fan-out to **100 clients** (the D11 cap of Low-Cost Replacement, the worst case), and WebSocket fan-out — the Pion and WebSocket load generators **do not exist yet** and are Phase 1 work. Media and asr share cores, unpinned, as they would on the appliance. Shortlist above. Corpus: licensed film-like dialogue over music with human references and human-verified word timings; a non-speech reel; a foreign-language clip; an analog-input and level set. **Deliverables before the go decision:** the punctuation freeze policy, and a named music/audio-event gate whose CPU and lag are counted inside criteria 1 and 2. | **Go only if all six hold for at least one model:** (1) word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s, display-stable for any configuration that rewrites shown text, with the count of reference words the engine never matched reported beside it; (2) ASR steady-state CPU ≤ 2.0 core-seconds per audio-second AND RTF ≤ 0.5 at its thread count, on speech, counted to process exit, gate included, with no lag drift over a 3 h run; (3) the HI path stays within D10 with zero added frame drops; (4) word accuracy on the licensed corpus with human references, gate on, reported next to 98–99%, meets the threshold set beforehand; (5) false words on the non-speech reel ≤ 1 per 10 minutes after the gate (songs with lyrics reported separately); (6) model licence cleared for commercial redistribution by someone qualified to review it. **What Phase 1 can actually measure for 1, 3 and 5:** (1) word lag to engine output, plus the hop from a stand-in WebSocket sender to a phone on the same Wi-Fi measured separately, judged on the sum and labelled as a sum — the true end-to-end figure is re-measured at the Phase 3 gate; (3) a proxy, labelled as one: the media process's `FramesDropped` (`internal/audio/encode/stream.go:75-77`) and status before and after every run, plus encoder-path delay — D10 is glass-to-ear and needs the §11.4 loopback rig, which waits on B3; (5) requires the gate above to exist first. Also measured, not a go criterion: whether per-segment confidence separates bad text from good (states section). No-go options: an N305 SKU, accept a Whisper-class ~2–3 s budget, or stop. |
+| 2 — integration with a fake engine (3–5 weeks; can overlap 1) | Tap, `pcm-tap.sock`, asr supervisor and uid, resampler, pure-Go fake engine, hub ownership and `source`/`lag_ms` fields, arbiter, readiness and warnings, formatter, systemd unit and compose service, invariants. | CI green with the new invariants; fake-engine path lag ≤ 100 ms [E target]. |
+| 3 — real engine (2–3 weeks) | Pinned prebuilt sherpa-onnx/onnxruntime for amd64 and arm64, engine child, multi-arch Docker and CI stage, signed model-bundle kind with streaming verifier. | Offline build reproduces; sha-verified model loads; end-to-end lag on recorded speech within ±20% of Phase 1 [E]. |
+| 4 — patron UX and staff tools (1.5–2 weeks) | Grade, hint and states; client-side layout; append-only screen-reader region; scrollback; staff acknowledgement. | Deaf and hard-of-hearing usability session; screen-reader and braille check; test at maximum A+; labelling review against §5.4 and D40. |
+| 5 — real HI and field (after B3, inside Phase 9) | Live HI capture in an auditorium; ACSP activation on the target server; legal review of positioning. | Field word lag and accuracy within this budget; no HI regressions; legal sign-off. |
+
+**What is not proven.** Said plainly, because every number above invites more
+trust than it has earned.
+
+- **Nothing was measured on an N100, an N305, a Pi 5, or a real film HI mix.**
+  There is no real HI capture at all yet (B3); media refuses real capture
+  devices in this build (`cmd/openaccessbridge-media/main.go:251-255`).
+- **No latency figure is a word lag as defined.** The harness baseline measures
+  compute-included lag, with p95, for every primary, licence-fallback and
+  baseline candidate (Moonshine has no adapter; Kroko and NeMo-480 were not
+  run), including Nemotron EN 560 ms and the punctuation model — but on the dev host, to engine
+  output only (not to a phone), and against machine-drafted word timings that
+  nobody has checked; swapping one machine reference for another halved or
+  doubled the research's figures.
+- **The primary candidate's budget-eligible configuration is over the budget
+  on the dev host.** Zipformer+punct's display-stable p95 is 3.14 s in
+  continuous running, over 2.5 s, because the punctuation model rewrites shown
+  text; no freeze policy exists yet [M, dev host, unverified refs]. That
+  figure rests on unverified references; the cause, rewriting text already
+  shown (up to 18.5 s later), does not.
+- **Accuracy evidence is anecdotal**: three clean speech clips in the harness
+  (WER 7.1–14.5%), one an audiobook reading that may be in the Zipformer's
+  training data (LibriVox/LibriSpeech), all scored against machine references;
+  plus the research's clip scored against another ASR's output. Differences of
+  a few words out of 248 are noise. It cannot rank the candidates on film
+  dialogue over music.
+- **Non-speech evidence for transducers is synthetic** (tones, near-silence).
+  No transducer wrote a word on the four synthetic clips; no real score, song,
+  effects bed or crowd has been through any transducer, and no gate exists to
+  test.
+- **Append-only holds for greedy decoding of words in the saved runs**, not as
+  a property guaranteed by any engine's documentation — and not for the
+  punctuation model's casing and punctuation, which it rewrites.
+- **CPU figures are approximate even on the dev host.** The harness now counts
+  CPU to process exit and on speech items only, but worker threads spinning
+  while they wait (onnxruntime for the sherpa engines, ggml for whisper.cpp;
+  sherpa-onnx 2.0.4 exposes no switch) are inside every figure, and so, for
+  the sherpa engines, is the Python child's own 10 ms loop. Most of the extra
+  core-seconds at higher thread counts look like spinning, not work [E, from
+  `spikes/asr/BASELINE.md` observation 3]. Measured core-seconds exceed
+  RTF × threads for every sherpa row (Nemotron EN, 4 threads: 1.49 against
+  1.24), so RTF × threads is not an upper bound.
+- **N100 scaling is unknown in both directions**: AVX-VNNI (favours int8 on the
+  N100; Intel's spec sheet does not list it) against single-channel memory
+  (penalises a ~650 MB encoder).
+- **Long-show behaviour is barely tested**: one 10-minute continuous run
+  (WER 12.2% against 7.7% per clip; RSS +44–57 MB/h; no word-lag drift;
+  display-stable p95 2.63 s in the first 2-minute window, 3.26–3.49 s after)
+  [M, dev host, unverified refs]. Endpoint resets over hours, context loss, RSS and lag drift,
+  thermals in a fanless box, and log volume over 2–3 h are untested.
+- **Media load on the dev host proves nothing about the N100**: media and the
+  engine ran on separate pinned physical cores, so "media kept real time" was
+  guaranteed by the setup, and Pion and WebSocket fan-out were not generated.
+- **Whether any engine's confidence tracks its errors** is untested, and the
+  low-confidence state depends on it.
+- **No patron has used it.** Reading rate, the transcript running seconds behind
+  HI audio for patrons using both, and whether "Automatic transcript" reads as
+  intended are Phase 4 questions.
+- **The legal position is a reading, not advice.** The Phase 9 review has not
+  happened; CRTC 2026-98 and Ofcom's primary text were not read; the NVIDIA Open
+  Model License has not been reviewed by anyone qualified to.
+- **ACSP behaviour for a CPL with no auxiliary resources** — whether a server
+  announces it, and how — is unknown until B1.

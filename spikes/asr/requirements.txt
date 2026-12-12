@@ -1,0 +1,11 @@
+# Pinned for the spike venv that fetch.sh creates in $ASR_SPIKE_CACHE/venv.
+# Versions are pinned, including the packages pulled in as dependencies;
+# wheel hashes are not (the N100 may run a different CPython, which selects
+# different wheels). Every results row records `pip freeze` of the venv as it
+# is when run.py starts, and the sherpa_onnx version.
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+numpy==2.5.5
+psutil==7.2.2
+num2words==0.5.14
+docopt==0.6.2

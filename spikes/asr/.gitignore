@@ -1,0 +1,29 @@
+# Allow-list: only the harness source, the manifest and the hand-written docs
+# belong in git. Everything else under spikes/asr - results, transcripts,
+# engine stderr, corpus files (phase1.json), film audio in any container,
+# human transcripts (.txt/.srt/.vtt), models, venvs, caches - is ignored,
+# whatever its name. run.py also refuses a corpus inside the repo and an --out
+# inside the repo other than results/.
+/*
+!/.gitignore
+!/README.md
+!/BASELINE.md
+!/manifest.tsv
+!/requirements.txt
+!/fetch.sh
+!/baseline.sh
+!/engines/
+!/harness/
+!/tools/
+/engines/*
+!/engines/sherpa_engine.py
+!/engines/whisper_engine.cpp
+/harness/*
+!/harness/run.py
+!/harness/metrics.py
+!/harness/media_load.py
+!/harness/summarize.py
+!/harness/rescore.py
+/tools/*
+!/tools/refs.py
+!/tools/seed_devhost_corpus.sh
