@@ -247,7 +247,14 @@ def host_facts():
         pass
     return {"cpu": model, "logical_cpus": os.cpu_count(), "avx2": "avx2" in flags,
             "avx_vnni": "avx_vnni" in flags, "avx512f": "avx512f" in flags,
-            "kernel": platform.release(), "hostname_sha8": hashlib.sha256(platform.node().encode()).hexdigest()[:8]}
+            "kernel": platform.release(), "hostname_sha8": hashlib.sha256(platform.node().encode()).hexdigest()[:8],
+            "nvidia_gpus_loaded": len(os.listdir("/proc/driver/nvidia/gpus")) if os.path.isdir("/proc/driver/nvidia/gpus") else 0}
+
+
+def gpu_build_in_venv(freeze):
+    """A CUDA build of sherpa-onnx or onnxruntime measures a different binary
+    even with provider="cpu" (PEP 440 lets ==2.0.4 match 2.0.4+cuda...)."""
+    return any("+cuda" in p or p.startswith(("onnxruntime-gpu", "nvidia-")) for p in freeze)
 
 
 def pip_freeze():
@@ -390,7 +397,9 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
     """Feed pcm (bytes, 16k mono s16) + tail silence in real time. Returns raw
     observations: events [(t_rel, obj)], cpu/rss series, timings."""
     errf = open(stderr_path, "w")
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, bufsize=0)
+    # Measured runs are CPU-only: the target has no GPU, so hide any the dev host has.
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="")
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, bufsize=0, env=env)
     try:
         fcntl.fcntl(p.stdin.fileno(), 1031, 1 << 20)  # F_SETPIPE_SZ: a slow engine shows up as lag, not as a blocked feeder
     except OSError:
@@ -592,6 +601,8 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         rec["flags"].append("BACKLOG_AT_EOF")
     if unlisted and ENGINES[name]["type"] == "sherpa":
         rec["flags"].append("MODEL_NOT_IN_FETCH_LIST")
+    if gpu_build_in_venv(HOST.get("pip_freeze") or []):
+        rec["flags"].append("GPU_BUILD_IN_VENV")
 
     transcript = {"run_id": rid, "events": obs["texts"]}
     if items[0]["kind"] == "speech":

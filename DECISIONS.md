@@ -1376,16 +1376,24 @@ systemd units, and real NICs remain unexercised, as does every hardware blocker
 in BLOCKERS.md. What changed is the size of the gap: it is now "the host
 namespace and real hardware", not "the entire network posture".
 
-## D47 — Live transcription of the HI feed is a labelled, voluntary fallback, never captions (PROPOSED)
+## D47 — Live transcription of the HI feed is a labelled, voluntary fallback, never captions (ACCEPTED IN PART)
 
-> **PROPOSED — awaiting product-owner sign-off.** Nothing in this record is
-> built, and nothing in the appliance has changed because of it: no Go code, no
-> unit, no profile flag, no patron string. It is the Phase 0 output of the
-> live-transcription research, `docs/research/live-transcription.md` ("the
-> report" below), and every default in it is a proposal until the gate below is
-> signed. Where this record and the report differ, this record is newer; the
-> report carries an errata block listing each difference, and each one is also
-> flagged *(departs from the report)* where it appears below.
+> **ACCEPTED IN PART, 2026-12-11.** The product owner accepted this record's
+> proposal (gate item 1 below) and its defaults for OPEN items (a), (b), (c), (d)
+> and (f) as written. Two sign-offs are still outstanding, and Phase 1 does not
+> start until both are written down: the accuracy pass threshold (gate item 2,
+> OPEN item (e)) and the brief owner's acceptance of the guardrail #1 reading
+> (gate item 3). The owner also offered a GTX 1080 for the dev host; B9 records
+> what it is for (reference tooling) and what it is not (evidence for any go
+> criterion — the appliance is a CPU-only N100).
+>
+> Nothing in this record is built, and nothing in the appliance has changed
+> because of it: no Go code, no unit, no profile flag, no patron string. It is
+> the Phase 0 output of the live-transcription research,
+> `docs/research/live-transcription.md` ("the report" below). Where this record
+> and the report differ, this record is newer; the report carries an errata
+> block listing each difference, and each one is also flagged *(departs from
+> the report)* where it appears below.
 >
 > **Evidence labels** are the report's (its "Evidence labels" table): [M]
 > measured, [P] published by a vendor, paper or standard, [R] a fact about this
@@ -1413,13 +1421,13 @@ the person who owns it:
 1. The product owner accepts automatic transcription of the HI feed as a
    **labelled, voluntary fallback for films with no authored caption track** —
    one that never replaces authored captions, is never presented as them, and
-   is never advertised as captioning.
+   is never advertised as captioning. **Signed 2026-12-11.**
 2. The product owner sets the Phase 1 accuracy pass threshold (OPEN item (e)
    below) **before** any Phase 1 run. A threshold chosen after seeing the results
-   is not a gate.
+   is not a gate. **Open.**
 3. The owner of the brief accepts the guardrail #1 reading below. If that is the
    same person as the product owner, one signature covers both; they stay two
-   lines because they are two questions.
+   lines because they are two questions. **Open.**
 
 Signing also accepts the defaults for OPEN items (a), (b), (c), (d) and (f)
 below, unless the owner writes a different choice next to the item. Item (e)
@@ -1965,6 +1973,8 @@ change". `CaptionReady()` never becomes true from ASR; a separate
 caption ones.
 
 **OPEN items for the product owner, each with the default this record uses.**
+On 2026-12-11 the owner accepted the defaults for (a), (b), (c), (d) and (f);
+they are decisions now. (e) is still open.
 
 | # | Decision | Default | Consequence of the default |
 |---|---|---|---|
@@ -1983,7 +1993,7 @@ not effort. Field validation waits on B3.
 
 | Phase | Work | Gate |
 |---|---|---|
-| 0 — this record (~2 days) | D47 | The three sign-offs at the top. |
+| 0 — this record (~2 days) | D47 | The three sign-offs at the top. Item 1 and the defaults signed 2026-12-11; items 2 and 3 open. |
 | 1 — measurement spike (2–3 weeks) | The harness in `spikes/asr/` (built; dev-host baseline in `spikes/asr/BASELINE.md`, re-run after its review's fixes: CPU counted to process exit and reported on speech items only, references bound to their audio by sha256 and refused when invalid even with `--allow-unverified-refs`, lyrics reported apart from criterion 5, and the appliance's `FramesDropped` read from the media log with `--appliance-log` — implemented, but not yet exercised, because no appliance ran under the baseline. Still missing: a spin-free CPU figure, because sherpa-onnx 2.0.4 exposes no spin control, and the cost of a C engine child, because the spike's sherpa child is Python). Idle N100 (check `avx_vnni` and memory configuration); load of 2× opusenc at 10 ms (D25), Pion SRTP fan-out to **100 clients** (the D11 cap of Low-Cost Replacement, the worst case), and WebSocket fan-out — the Pion and WebSocket load generators **do not exist yet** and are Phase 1 work. Media and asr share cores, unpinned, as they would on the appliance. Shortlist above. Corpus: licensed film-like dialogue over music with human references and human-verified word timings; a non-speech reel; a foreign-language clip; an analog-input and level set. **Deliverables before the go decision:** the punctuation freeze policy, and a named music/audio-event gate whose CPU and lag are counted inside criteria 1 and 2. | **Go only if all six hold for at least one model:** (1) word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s, display-stable for any configuration that rewrites shown text, with the count of reference words the engine never matched reported beside it; (2) ASR steady-state CPU ≤ 2.0 core-seconds per audio-second AND RTF ≤ 0.5 at its thread count, on speech, counted to process exit, gate included, with no lag drift over a 3 h run; (3) the HI path stays within D10 with zero added frame drops; (4) word accuracy on the licensed corpus with human references, gate on, reported next to 98–99%, meets the threshold set beforehand; (5) false words on the non-speech reel ≤ 1 per 10 minutes after the gate (songs with lyrics reported separately); (6) model licence cleared for commercial redistribution by someone qualified to review it. **What Phase 1 can actually measure for 1, 3 and 5:** (1) word lag to engine output, plus the hop from a stand-in WebSocket sender to a phone on the same Wi-Fi measured separately, judged on the sum and labelled as a sum — the true end-to-end figure is re-measured at the Phase 3 gate; (3) a proxy, labelled as one: the media process's `FramesDropped` (`internal/audio/encode/stream.go:75-77`) and status before and after every run, plus encoder-path delay — D10 is glass-to-ear and needs the §11.4 loopback rig, which waits on B3; (5) requires the gate above to exist first. Also measured, not a go criterion: whether per-segment confidence separates bad text from good (states section). No-go options: an N305 SKU, accept a Whisper-class ~2–3 s budget, or stop. |
 | 2 — integration with a fake engine (3–5 weeks; can overlap 1) | Tap, `pcm-tap.sock`, asr supervisor and uid, resampler, pure-Go fake engine, hub ownership and `source`/`lag_ms` fields, arbiter, readiness and warnings, formatter, systemd unit and compose service, invariants. | CI green with the new invariants; fake-engine path lag ≤ 100 ms [E target]. |
 | 3 — real engine (2–3 weeks) | Pinned prebuilt sherpa-onnx/onnxruntime for amd64 and arm64, engine child, multi-arch Docker and CI stage, signed model-bundle kind with streaming verifier. | Offline build reproduces; sha-verified model loads; end-to-end lag on recorded speech within ±20% of Phase 1 [E]. |

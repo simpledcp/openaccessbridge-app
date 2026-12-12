@@ -305,6 +305,21 @@ It uses token timestamps plus durations, which are quantised to 80 ms frames.
 found run early (one word ended 1.2 s before Parakeet's estimate). Either is a
 draft, never a reference.
 
+### GPU on the dev host (reference tooling only)
+
+A dev-host GPU (B9: a GTX 1080 was offered) may be used to draft references
+with larger fp32 models, and for a second forced alignment of the
+human-corrected text from a different model family than Parakeet (wav2vec2/MMS
+CTC). Where the two references disagree is where the person checking listens
+first; neither replaces `tools/refs.py import`. GPU tools live in their own venv
+and whisper.cpp build directory: never install a `+cuda` sherpa-onnx or
+`onnxruntime-gpu` into `$ASR_SPIKE_CACHE/venv`, because `==2.0.4` also accepts
+`2.0.4+cuda…` (the row is then flagged `GPU_BUILD_IN_VENV`). Measured runs are
+CPU only, with the engine child started under `CUDA_VISIBLE_DEVICES=""` and no
+GPU job running alongside, and no GPU figure is evidence for D47. Pascal needs
+the 580 driver branch, CUDA ≤ 12.9, PyTorch ≤ 2.14 cu126 and fp32 (no bf16;
+GP104 fp16 is too slow to use).
+
 ## Corpus
 
 A corpus is a JSON file (`oab-asr-corpus/1`). Each item has:
@@ -464,6 +479,9 @@ Flags a row can carry:
 - `UNDECLARED_REVISIONS`: the child declared `revises: false` and rewrote
   shown text
 - `MODEL_NOT_IN_FETCH_LIST`: a sherpa model file `fetch.sh` never recorded
+- `GPU_BUILD_IN_VENV`: the venv holds a CUDA build (`+cuda`, `onnxruntime-gpu`
+  or `nvidia-*` packages), so the binary measured is not the CPU one even though
+  the engine child runs with `CUDA_VISIBLE_DEVICES=""`
 
 At launch, `run.py` hashes every model file an engine will load and compares
 it with the list `fetch.sh` wrote when it unpacked the verified archive

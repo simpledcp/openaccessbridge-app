@@ -335,14 +335,15 @@ writer, and that the build number is stamped.
 - **There is no in-product latency estimate calibrated against ground truth**
   (§11.4's last bullet). The dashboard shows a structural encode-path budget and
   says "not measured"; calibrating it needs the loopback rig.
-- **Live transcription of the HI feed is PROPOSED, not built (D47).** The
+- **Live transcription of the HI feed is accepted in part, not built (D47).** The
   product owner asked for text on films with no caption track. Research is in
   `docs/research/live-transcription.md`; D47 records the proposal (an
   "Automatic transcript", never captions; its own word-lag budget, p50 ≤ 1.5 s /
   p95 ≤ 2.5 s; a fourth process with its own uid and its own group; the
-  operator setting off by default in the patron-facing profiles) and is waiting
-  on product-owner sign-off and an accuracy threshold set before any
-  measurement. The Phase 1 harness exists in `spikes/asr/`, and its dev-host
+  operator setting off by default in the patron-facing profiles). The product
+  owner accepted the proposal and its defaults on 2026-12-11; Phase 1 still
+  waits on an accuracy threshold set before any measurement and on the brief
+  owner's acceptance of the guardrail #1 reading. The Phase 1 harness exists in `spikes/asr/`, and its dev-host
   baseline (`spikes/asr/BASELINE.md`) is dev-host only, against unverified
   machine-drafted references: it is not evidence for or against the budget,
   but it found that the primary candidate's punctuation model rewrites shown

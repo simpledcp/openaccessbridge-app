@@ -176,10 +176,11 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   happens when a key is lost or leaked. That is a process question, not a code
   one, and it has not been answered.
 
-### B9. Live-transcription (ASR) Phase 1 spike — target hardware, corpus, real HI, legal [DECISIONS D47, PROPOSED]
-- **Status:** D47 is PROPOSED and awaits product-owner sign-off; nothing is
-  built. This blocker is what Phase 1 needs from outside this machine once the
-  owner signs. Every latency, CPU and accuracy figure in
+### B9. Live-transcription (ASR) Phase 1 spike — target hardware, corpus, real HI, legal [DECISIONS D47, ACCEPTED IN PART]
+- **Status:** D47 is accepted in part (2026-12-11): the product owner accepted
+  the proposal and its defaults for OPEN items (a)–(d) and (f). Nothing is
+  built. This blocker is what Phase 1 needs from outside this machine; Phase 1
+  also waits on the two sign-offs below. Every latency, CPU and accuracy figure in
   `docs/research/live-transcription.md` was taken on this i7-5820K (CPU only,
   contended), and none is a word lag on target hardware. The Phase 1 harness
   (`spikes/asr/`) has since been run on the same host, reviewed, fixed and
@@ -234,9 +235,21 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   2026-98 and Ofcom's primary guidelines, which were never read.
 - **Needed — owner decisions:** the Phase 1 accuracy pass threshold (D47 OPEN
   item (e)), set before the run — Phase 1 does not run until it is recorded;
-  the brief owner's acceptance of D47's guardrail #1 reading. Signing D47 also
-  accepts its defaults for OPEN items (a)–(d) and (f) unless the owner writes
-  otherwise.
+  the brief owner's acceptance of D47's guardrail #1 reading. The defaults for
+  OPEN items (a)–(d) and (f) were accepted on 2026-12-11.
+- **Offered — a dev-host GPU (GTX 1080, Pascal sm_61, 8 GB), reference tooling
+  only.** It can speed up drafting reference transcripts and word timings with
+  larger fp32 models, and run a second forced alignment of the human-corrected
+  text from a different model family (wav2vec2/MMS CTC) so the words where
+  machine references disagree are the ones a person checks first. It is not
+  evidence for any go criterion: the appliance is a CPU-only N100, and a
+  GPU-made reference is still a draft until `tools/refs.py import`. Measured
+  runs stay CPU-only with no GPU job alongside; the harness hides GPUs from the
+  engine child and flags a CUDA build in the venv. Pascal needs the 580 driver
+  branch (the last for Pascal; security updates only), CUDA ≤ 12.9 and PyTorch
+  ≤ 2.14 cu126 wheels [P]. On this host the installed 580 DKMS module is signed
+  with a machine-owner key that is not enrolled while Secure Boot is on, which
+  is the likely reason `nvidia-smi` fails today [E]; enrolling it needs root.
 - **Seam in code:** none yet. D47 Phase 2 builds the tap, the asr supervisor and
   the arbiter against a pure-Go fake engine so that everything except the model
   is testable in CI before this blocker clears. `spikes/asr/` is the

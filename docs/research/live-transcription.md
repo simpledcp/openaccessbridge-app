@@ -1,7 +1,7 @@
 # Live transcription of the HI feed: research report
 
-**Status:** research, 2026-12-11. Input to decision record D47 (PROPOSED,
-`DECISIONS.md`) and to the Phase 1 measurement spike. Nothing in the appliance
+**Status:** research, 2026-12-11. Input to decision record D47 (accepted in
+part 2026-12-11, `DECISIONS.md`) and to the Phase 1 measurement spike. Nothing in the appliance
 has changed because of this report.
 
 > **Errata — read before relying on this report.** Two later documents
