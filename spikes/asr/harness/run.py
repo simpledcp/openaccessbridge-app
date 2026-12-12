@@ -45,7 +45,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPIKE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(SPIKE, "tools"))
+sys.path.insert(0, os.path.join(SPIKE, "engines"))
 import metrics  # noqa: E402
+import punct_policy  # noqa: E402  (pure: parameter parsing and each mode's revises declaration)
 import refs as refs_tool  # noqa: E402
 
 CACHE = os.environ.get("ASR_SPIKE_CACHE", os.path.expanduser("~/.cache/oab-asr-spike"))
@@ -86,6 +88,46 @@ ENGINES = {
                         role="measure-only (NGC Terms of Use, licence-blocked)", licence="NGC Terms of Use"),
 }
 
+# Punctuation freeze-policy configurations (D47 "punctuation commit policy"), as
+# engines with a FIXED --punct-mode/--punct-opts, so baseline-style runs take
+# them by name. The plain zipformer-en-int8+punct takes --punct-mode/--punct-opts
+# from the command line instead (default: every, the baseline control).
+FREEZE_PRESETS = {
+    "zipformer-en-int8+punct-fa-m1l8": ("freeze-append", "M=1,L=8,H=0.8"),       # C1 (design 2)
+    "zipformer-en-int8+punct-fa-m0l12": ("freeze-append", "M=0,L=12,H=0.8"),     # C2 (design 3)
+    "zipformer-en-int8+punct-fa-m1l12": ("freeze-append", "M=1,L=12,H=0.8"),     # C3 (graft)
+    "zipformer-en-int8+punct-fa-m1l12h096": ("freeze-append", "M=1,L=12,H=0.96"),  # C4 default slot
+    "zipformer-en-int8+punct-ft-m0l12": ("freeze-tail", "M=0,L=12,H=0.8"),       # C5
+    "zipformer-en-int8+punct-fp-k2": ("freeze-prov", "K=2,Tcap=0.7,Wn=whole"),   # C6 (design 1)
+    "zipformer-en-int8+punct-fp-k3": ("freeze-prov", "K=3,Tcap=0.7,Wn=whole"),   # C7
+    # Adopted by the owner 2026-12-11 ("adopt freeze append") for the Phase 1 N100 run
+    # (D47); run after the decision rule, so measured apart in results/freeze/rt-adopted/:
+    "zipformer-en-int8+punct-phase1": ("freeze-append", "M=1,L=8,H=0.8,SEGCAP=1"),       # D47 Phase 1 primary (C1 + SEGCAP)
+    "zipformer-en-int8+punct-phase1-fast": ("freeze-append", "M=0,L=8,H=0.8,SEGCAP=1"),  # D47 Phase 1 fallback (L1 + SEGCAP)
+}
+for _n, (_m, _o) in FREEZE_PRESETS.items():
+    ENGINES[_n] = dict(ENGINES["zipformer-en-int8+punct"], punct_mode=_m, punct_opts=_o,
+                       role=f"freeze-policy candidate ({_m} {_o}); shortlist engine")
+
+
+def punct_config(name, args):
+    """(mode, params) the engine runs with: a preset's own, else the command
+    line's (default every). None for an engine without the punctuation model."""
+    e = ENGINES[name]
+    if not e.get("punct"):
+        return None, None
+    if e.get("punct_mode"):
+        if args.punct_mode not in (None, e["punct_mode"]) or args.punct_opts not in (None, "", e["punct_opts"]):
+            sys.exit(f"run.py: {name} has a fixed punctuation policy ({e['punct_mode']} {e['punct_opts']}); "
+                     f"drop --punct-mode/--punct-opts or use zipformer-en-int8+punct")
+        mode, opts = e["punct_mode"], e["punct_opts"]
+    else:
+        mode, opts = args.punct_mode or "every", args.punct_opts or ""
+    try:
+        return mode, punct_policy.parse_opts(mode, opts)
+    except ValueError as ex:
+        sys.exit(f"run.py: {name}: {ex}")
+
 
 def engine_cmd(name, threads, args):
     e = ENGINES[name]
@@ -97,7 +139,10 @@ def engine_cmd(name, threads, args):
                "--joiner", f"{d}/{e['joiner']}", "--tokens", f"{d}/tokens.txt", "--threads", str(threads),
                "--rule1", str(args.rule1), "--rule2", str(args.rule2), "--rule3", str(args.rule3)]
         if e.get("punct"):
-            cmd += ["--punct-dir", os.path.join(m, e["punct"]), "--punct-mode", args.punct_mode]
+            mode, params = punct_config(name, args)
+            cmd += ["--punct-dir", os.path.join(m, e["punct"]), "--punct-mode", mode]
+            if params:
+                cmd += ["--punct-opts", punct_policy.opts_str(params)]
         need = [f"{d}/{e[k]}" for k in ("encoder", "decoder", "joiner")] + [f"{d}/tokens.txt"]
         if e.get("punct"):
             need += [os.path.join(m, e["punct"], "model.int8.onnx"), os.path.join(m, e["punct"], "bpe.vocab")]
@@ -170,7 +215,7 @@ def code_hashes():
     scoring and engine code produced it (the directory may be untracked)."""
     out = {}
     for rel in ("harness/run.py", "harness/metrics.py", "harness/media_load.py", "tools/refs.py",
-                "engines/sherpa_engine.py", "engines/whisper_engine.cpp"):
+                "engines/sherpa_engine.py", "engines/punct_policy.py", "engines/whisper_engine.cpp"):
         try:
             out[rel] = sha256(os.path.join(SPIKE, rel))[:16]
         except OSError:
@@ -230,6 +275,13 @@ def load_ref(item):
             words.append(nw)
             ends.append(float(end))
     return ref, words, ends
+
+
+def load_ref_tokens(item):
+    """The reference's display tokens with their own punctuation and casing
+    (e.g. "so,", "Americans,"), for punctuation quality. Validated as load_ref."""
+    ref = load_ref(item)[0]
+    return [w for w, _s, _e in ref["words"]]
 
 
 # ---------------------------------------------------------------- host facts
@@ -473,11 +525,21 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
     t_exit = time.monotonic()
     stats = next((o for _, o in reversed(events) if o.get("ev") == "stats"), {})
     texts = [(t - t0, o.get("seg", 0), bool(o.get("final")), o.get("text", "")) for t, o in events if o.get("ev") == "text"]
+    # spike diagnostics (sherpa child only): the declared stable count per text
+    # line, and the transducer's raw text per change stamped at when it was
+    # available (arrival minus the punctuation time spent in that step)
+    ext = [(t - t0, o.get("seg", 0), bool(o.get("final")), o.get("stable")) for t, o in events if o.get("ev") == "text"]
+    raw = [(t - t0 - (o.get("p_ms") or 0) / 1000.0, o.get("seg", 0), o.get("a"), o.get("raw", ""), bool(o.get("end")))
+           for t, o in events if o.get("ev") == "raw"]
+    # why each segment ended (sherpa child, newer runs): [seg, "silence"|"forced"|"eof", seconds since reset]
+    end_reasons = [[o.get("seg", 0), o["reason"], o.get("seg_s")] for _t, o in events
+                   if o.get("ev") == "raw" and o.get("end") and o.get("reason")]
     t_last_text = max((t for t, o in events if o.get("ev") == "text"), default=None)
     feed_wall = t_end_feed - t0
     cpu_exit = ru.ru_utime + ru.ru_stime  # the child and every descendant it reaped
     return {
-        "exit": p.returncode, "texts": texts, "stats": stats, "bad_lines": len(lines), "ready": clock["ready"],
+        "exit": p.returncode, "texts": texts, "ext": ext if any(x[3] is not None for x in ext) else None,
+        "raw": raw or None, "end_reasons": end_reasons or None, "stats": stats, "bad_lines": len(lines), "ready": clock["ready"],
         "load_s": round(load_wall, 3), "feed_wall_s": round(feed_wall, 3),
         # criterion 2: ready -> process exit, so a backlog decoded after end of input is counted
         "cpu_stream_s": (cpu_exit - cpu_ready) if cpu_ready is not None else None,
@@ -564,7 +626,8 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         "threads": threads, "cpus_pinned": args.cpus or None,
         "media_cpus_pinned": (args.media_cpus or None) if args.media_load else None,
         "declared_revises": obs["ready"].get("revises"),
-        "punct_mode": args.punct_mode if e.get("punct") else None,
+        "punct_mode": punct_config(name, args)[0],
+        "punct_params": punct_config(name, args)[1],
         "endpoint_rules_s": [args.rule1, args.rule2, args.rule3] if e["type"] == "sherpa" else None,
         "pacing": "real-time wall clock, 10 ms blocks, absolute schedule",
         "items": [i["id"] for i in items], "kind": items[0]["kind"],
@@ -604,9 +667,12 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
     if gpu_build_in_venv(HOST.get("pip_freeze") or []):
         rec["flags"].append("GPU_BUILD_IN_VENV")
 
-    transcript = {"run_id": rid, "events": obs["texts"]}
+    transcript = {"run_id": rid, "events": obs["texts"], "ext": obs["ext"], "raw": obs["raw"],
+                  "end_reasons": obs["end_reasons"]}
+    if obs["end_reasons"]:
+        rec["end_reasons"] = {k: sum(1 for x in obs["end_reasons"] if x[1] == k) for k in ("silence", "forced", "eof")}
     if items[0]["kind"] == "speech":
-        ref_words, ref_ends, refs = [], [], []
+        ref_words, ref_ends, refs, ref_toks = [], [], [], []
         off = 0.0
         for _ in range(long_loops):
             for i in items:
@@ -614,6 +680,7 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
                 refs.append(ref)
                 ref_words += w
                 ref_ends += [x + off for x in en]
+                ref_toks += [x for x, _s, _e in ref["words"]]
                 off += len(read_wav16(i["audio_path"])) / 32000.0
         verified = all(refs_tool.verified(r) for r in refs)
         rec["reference"] = reference_block(items, refs)
@@ -638,6 +705,8 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         transcript["display"] = sc["display"]
         if obs["ready"].get("revises") is False and sc["revisions_display"]:
             rec["flags"].append("UNDECLARED_REVISIONS")
+        rec.update(policy_metrics(obs["texts"], obs["ext"], obs["raw"], ref_words, ref_ends, ref_toks, sc))
+        rec["flags"] += policy_flags(rec)
         if windows:
             rec.update(drift(windows))
             ser = [(t, r) for t, _c, r in obs["series"] if t > 60]
@@ -647,7 +716,12 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         sc = metrics.score_nonspeech(obs["texts"])
         rec.update({"false_words": sc["false_words"],
                     "false_words_per_10min": round(sc["false_words"] / (audio_s * long_loops) * 600, 2),
-                    "text_updates": sc["updates"]})
+                    "text_updates": sc["updates"], "revisions_display": sc["revisions_display"],
+                    "prefix_violations": sc["prefix_violations"], "visible_rewrites": sc["visible_rewrites"]})
+        if obs["ready"].get("revises") is False and sc["revisions_display"]:
+            rec["flags"].append("UNDECLARED_REVISIONS")
+        # the same policy checks as speech rows (engine-stat flags and D47's prefix check)
+        rec["flags"] += policy_flags(rec)
         transcript["display"] = sc["display"]
     if obs["series"]:
         rec["rss_series_mb"] = [[round(t), round(r, 1)] for t, _c, r in obs["series"][:: max(1, len(obs["series"]) // 400)]]
@@ -655,6 +729,66 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
     json.dump(transcript, open(tp, "w"))
     rec["transcript_file"] = os.path.relpath(tp, outdir)
     return rec
+
+
+ALIGN_CELLS_MAX = 2e7  # above this, the extra full alignments of policy_metrics are skipped
+
+
+def policy_metrics(texts, ext, raw, ref_words, ref_ends, ref_toks, sc, oracle=None):
+    """Freeze-policy metrics for one speech row (README.md "Metrics"). sc is the
+    row's score (score_speech or score_long). ext/raw may be None (other
+    engines, rows that predate them): stable-based figures are then None and
+    the raw word lag falls back to the row's word lag (the same words with
+    punctuation stripped, stamped with the punctuation time inside).
+    oracle: tools/punct_oracle.py's {"tokens", "seg_first"}; against it, each
+    segment's first word is left out of CAP (the oracle, run per segment,
+    always capitalises it; a policy carrying casing across segments must not)."""
+    r3 = lambda x: None if x is None else round(x, 4)  # noqa: E731
+    out = {"prefix_violations": sc.get("prefix_violations"), "visible_rewrites": sc.get("visible_rewrites")}
+    ages = sc.get("rewrite_ages") or []
+    out["rewrite_age_s"] = {"p95": r3(metrics.pct(ages, .95)), "max": r3(max(ages)) if ages else None}
+    out["rewrite_ages_ms"] = [round(x * 1000) for x in ages if x > 0.0005]  # only words that changed after first shown
+    out["rewrite_age_words"] = len(ages)
+    dages = sc.get("display_only_ages") or []
+    out["display_only_age_s"] = {"p95": r3(metrics.pct(dages, .95)), "max": r3(max(dages)) if dages else None}
+    out["display_only_ages_ms"] = [round(x * 1000) for x in dages if x > 0.0005]  # the rest are 0 (rewrite_age_words in all)
+    cheap = len(ref_words) * max(1, len(sc.get("display", "").split())) <= ALIGN_CELLS_MAX
+    out["stable_violations"] = metrics.stable_violations(ext, texts) if ext else None
+    out["sr_lag_s"], out["sr_lags_ms"] = None, None
+    if ext and cheap:
+        sr = metrics.score_speech(metrics.stable_events(ext, texts), ref_words, ref_ends)
+        out["sr_lag_s"] = summarise_lags(sr["display_lags"])
+        out["sr_lags_ms"] = [round(x * 1000) for x in sr["display_lags"]]
+    if raw and cheap:
+        rs = metrics.score_speech([(t, seg, end, txt) for t, seg, _a, txt, end in raw], ref_words, ref_ends)
+        rl, out["raw_lag_source"] = rs["lags"], "raw events"
+    else:
+        rl, out["raw_lag_source"] = sc["lags"], "word lag (no raw events)"
+    out["raw_word_lag_s"] = summarise_lags(rl)
+    out["raw_word_lags_ms"] = [round(x * 1000) for x in rl]
+    dp, rp = metrics.pct(sc["display_lags"], .95), metrics.pct(rl, .95)
+    out["delta95_s"] = r3(dp - rp) if dp is not None and rp is not None else None
+    hyp = sc.get("display", "").split()
+    if cheap:
+        out["punct_q_ref"] = metrics.punct_quality(hyp, ref_toks)
+        if oracle is not None:
+            out["punct_q_oracle"] = metrics.punct_quality(hyp, oracle["tokens"], set(oracle.get("seg_first") or []))
+            out["punct_q_ceiling"] = metrics.punct_quality(oracle["tokens"], ref_toks)
+    return out
+
+
+def policy_flags(rec):
+    fl = []
+    es = rec.get("engine_stats") or {}
+    if rec.get("declared_revises") is False and rec.get("prefix_violations"):
+        fl.append("PREFIX_VIOLATION")
+    if rec.get("stable_violations"):
+        fl.append("STABLE_VIOLATION")
+    if es.get("frozen_conflict"):
+        fl.append("FROZEN_CONFLICT")
+    if es.get("punct_mismatch"):
+        fl.append("PUNCT_MISMATCH")
+    return fl
 
 
 def score_long(obs, ref_words, ref_ends, loop_s, loops, window_s, lag_window_s=30.0, force_per_loop=False):
@@ -718,6 +852,9 @@ def score_long(obs, ref_words, ref_ends, loop_s, loops, window_s, lag_window_s=3
     sc = {"lags": lags, "first_lags": first_lags, "display_lags": dlags, "wer": (S + D + I) / len(ref_words) if ref_words else None,
           "ref_words": len(ref_words), "sub": S, "del": D, "ins": I, "matched": len(lags),
           "revisions_words": tl.rev_words, "revisions_display": tl.rev_display, "updates": tl.updates,
+          "prefix_violations": tl.prefix_violations, "visible_rewrites": tl.visible_rewrites,
+          "rewrite_ages": [d - f for d, f in zip(dsince, first)],
+          "display_only_ages": [d - s for d, s in zip(dsince, since)],
           "display": tl.display(), "has_punct": None, "has_mixed_case": None,
           "alignment": "full" if full else f"per-loop, in order, lag window {lag_window_s:g} s"}
     d = tl.display()
@@ -740,7 +877,9 @@ def main():
     ap.add_argument("--media-streams", type=int, default=2)
     ap.add_argument("--media-cpus", default="", help="taskset CPU list for the media load")
     ap.add_argument("--tail-s", type=float, default=2.0)
-    ap.add_argument("--punct-mode", choices=["every", "endpoint"], default="every")
+    ap.add_argument("--punct-mode", choices=list(punct_policy.MODES), default=None,
+                    help="punctuation policy for zipformer-en-int8+punct (default every); README.md 'Punctuation modes'")
+    ap.add_argument("--punct-opts", default=None, help="policy parameters, e.g. M=1,L=8,H=0.8 (punct_policy.DEFAULTS)")
     ap.add_argument("--rule1", type=float, default=2.4)
     ap.add_argument("--rule2", type=float, default=1.2)
     ap.add_argument("--rule3", type=float, default=20.0)
@@ -769,6 +908,7 @@ def main():
     for n in engines:
         if n not in ENGINES:
             sys.exit(f"run.py: unknown engine {n}")
+        punct_config(n, args)  # refuses a bad --punct-opts, or one given to a fixed preset, before anything runs
     threads = [int(x) for x in args.threads.split(",") if x]
     items = load_corpus(args.corpus, [x for x in args.items.split(",") if x])
     speech = [i for i in items if i["kind"] == "speech"]

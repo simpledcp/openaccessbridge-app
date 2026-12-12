@@ -360,3 +360,435 @@ SRC="/path/to/research/asr-bench/audio /path/to/research/audio" ./baseline.sh
 `results/baseline/`, which is git-ignored. Transcripts stay in
 `results/baseline/private/`. Move an earlier `results/baseline/` aside first:
 the re-score step reads every `results-*.jsonl` in it.
+
+## Punctuation freeze policy (2026-12-11)
+
+**The labels at the top of this file apply here too.** Every figure in this
+section is [M, dev host, unverified refs] unless it is marked [E] or OFFLINE
+REPLAY. None of it is evidence for the N100 or for D47's budget. The full
+tables are in `results/freeze/summary.md` (git-ignored), written by
+`freeze.sh post`; the method is in `README.md`, "Punctuation modes" and
+"Freeze policies: procedure".
+
+### Why
+
+Observation 2: with `--punct-mode every` the punctuation model re-cases and
+re-punctuates words already shown (369 display revisions in the 10-minute
+run, display-stable p95 3.14 s, max 18.5 s). D47 requires a punctuation commit
+(freeze) policy before Phase 1 can judge Zipformer+punct.
+
+### What was tested
+
+- **Policies** (`engines/punct_policy.py`; the engine child and the replay
+  tool run the same code):
+  - **`freeze-append`** (declares `revises:false`): a word is shown once the
+    next raw word starts; its mark is decided M words later; nothing shown
+    is ever changed. The model sees the last L committed words plus at most
+    MAXNEW + 1 + M new ones, so its input stays at most L + MAXNEW + 2 words
+    however long the segment runs. After H audio-seconds with no raw change,
+    the tail word is shown too, its mark left pending.
+  - **`freeze-tail`** (`revises:true`): `freeze-append`, plus the uncommitted
+    tail word shown provisionally.
+  - **`freeze-prov`** (`revises:true`): the model's output for the whole open
+    segment shown provisionally; a word freezes once K calls have seen it as
+    non-tail, or Tcap audio-seconds after it first became non-tail.
+  - **Controls:** `every` (the baseline's 10-minute run 20261211T172054,
+    re-scored, not re-run) and `endpoint` (replay only; it is not a freeze
+    policy).
+- **Stages, in order:**
+  1. **Checks.** Unit checks, 0 failures. A replay of `every` reproduced the
+     baseline: 34 and 369 display revisions, continuous display-stable 0.63 /
+     3.14 s, max 18.5 s. The self-check passed: frozen tokens never changed,
+     and `freeze-append` was append-only.
+  2. **Pre-screen, OFFLINE REPLAY, not a measurement.** 40 configurations
+     re-driven over the baseline's saved raw events with the real model:
+     `freeze-append` M 0/1 × L 8/10/12/16 × H 0.8/0.96 s, `freeze-tail`
+     M 0/1 × L 8/12, `freeze-prov` K 1/2/3 × Tcap 0.5/0.7/1.0 s × Wn
+     whole/32, `every` and `endpoint`. It chose which configurations to run
+     in real time. Read strictly, no configuration passed G2 in replay (below).
+  3. **Real time,** engine pinned to CPUs 2–5, 2 threads, one process at a
+     time:
+     - clips C0–C7: `every`; `freeze-append` M=1 L=8, M=0 L=12, M=1 L=12 and
+       M=0 L=8 (all H=0.8 s); `freeze-tail` M=0 L=12; `freeze-prov` K=2 and
+       K=3 (Tcap 0.7 s);
+     - continuous (the three clips looped in one process, 9.6 min, 576.9 s):
+       L1 `freeze-append` M=0 L=8, L2 `freeze-tail` M=0 L=12, L3
+       `freeze-prov` K=2, L4 `freeze-append` M=0 L=12.
+  4. **Post-hoc,** after the decision rule had been applied: one continuous
+     real-time run of `freeze-append` M=1 L=8 H=0.8 s (C1), labelled
+     post-hoc and kept apart in `results/freeze/rt-posthoc/`.
+- **Run integrity:**
+  - every real-time row carries only `REFERENCE_NOT_HUMAN_VERIFIED`;
+  - other processes used 0.24–0.29 cores during the freeze runs (0.31 during
+    the `every` control);
+  - each run, re-driven offline from its own raw events, reproduced the
+    child's text sequence exactly (`punct_replay.py verify`);
+  - all five continuous freeze runs (the four pre-registered ones and the
+    post-hoc one) produced the same raw transducer stream (1,261 events, 66
+    segment ends, same hash), so the policies differ only in what they do
+    with the same text. WER is 12.2% on
+    every continuous row.
+
+### The quality proxy
+
+Freezing early gives the model less context, so the policies are also scored
+on punctuation and casing (`metrics.punct_quality`, README "Protocol" item 9):
+
+- The final display is aligned word by word with a target. At each word
+  boundary both sides share, the mark is scored **STOP** (`.?!`), **COMMA**
+  (`,;:—`) or none. At each word start both sides share, **CAP** is scored
+  (first letter upper case; `I` forms left out). Each gets precision, recall
+  and F1.
+- **vs ref:** against the reference's own punctuation and casing. That is
+  Parakeet's machine draft, so this measures agreement with the drafter, not
+  correctness.
+- **vs oracle:** against the same punctuation model run once per final
+  segment with the whole segment as context (`tools/punct_oracle.py`, after
+  the run). This measures what freezing early costs. Each segment's first
+  word is left out of CAP here, because the oracle always capitalises it.
+- **Ceiling:** the oracle against the reference: the most the model itself
+  reaches against the drafter. On the continuous runs it is STOP 0.50, COMMA
+  0.408, CAP 0.674. The full-context model agrees with the drafter on only
+  half the sentence ends.
+- **Mark ratio:** marks shown / marks in the target.
+- **Sample size:** the three clips' reference has 18 sentence-end marks and
+  19 commas. The continuous run repeats them about five times, so its counts
+  are not independent.
+
+### The decision rule
+
+The rule was fixed before the real-time runs. It is judged on the continuous
+rows (`punct_replay.py gates`):
+
+- **G0 integrity:**
+  - no word revisions, frozen conflicts, stable-prefix violations or
+    punctuation mismatches;
+  - no prefix violation in a mode that declares `revises:false`;
+  - WER within 0.5 points of the control;
+  - no flag but `REFERENCE_NOT_HUMAN_VERIFIED`.
+- **G1 latency:**
+  - Δ95 ≤ 0.70 s, where Δ95 = display-stable p95 − raw word-lag p95 of the
+    same run, so host variance cancels;
+  - display-stable max ≤ 3.0 s;
+  - per-window display-stable p95 drift ≤ 0.20 s.
+- **G2 quality:**
+  - STOP vs ref ≥ 0.85 × ceiling (0.425);
+  - COMMA vs ref ≥ 0.75 × ceiling (0.306);
+  - CAP vs ref ≥ ceiling − 0.03 (0.644);
+  - STOP vs oracle ≥ 0.75;
+  - CAP vs oracle ≥ 0.88;
+  - mark ratio vs oracle 0.75–1.25.
+- **G3 family constraint:**
+  - `freeze-append`: 0 prefix violations and 0 visible rewrites;
+  - `freeze-tail`: 0 display revisions and rewrite age max ≤ H + 0.5 s
+    (rewrite age includes the provisional tail word's own growth);
+  - `freeze-prov`: rewrite age max ≤ 2.5 s and screen-reader p95 ≤
+    display-stable p95 + 0.8 s.
+- **Selection:**
+  - the families are taken in order: `freeze-append`, `freeze-tail`,
+    `freeze-prov`;
+  - the first family with a configuration passing every gate wins, with its
+    lowest Δ95 (configurations within 0.05 s count as a tie, and the higher
+    STOP vs ref breaks it);
+  - the rule calls that outcome 7.6. Outcome 7.7 is that no policy passes.
+
+The rule says "differences under 0.05 F1 count as ties" without saying where.
+It can be read two ways for G2, and **the outcome depends on which**:
+
+- **strict:** every leg at or above its bar;
+- **tie:** a leg short of its bar by less than 0.05 F1 passes (the mark-ratio
+  band is unchanged).
+
+Both are reported. The owner has to fix one. (Settled for Phase 1: see
+'Owner decision and confirmation run'.)
+
+### Results: continuous, 9.6 min
+
+[M, dev host, unverified refs]. Lags in seconds. The "rewrites" column is
+display revisions / visible rewrites, with visible rewrites per 10 minutes in
+brackets.
+
+| config | display-stable p50 / p95 / max | Δ95 | per-window p95 | rewrites | rewrite age max | screen-reader p95 | STOP / COMMA / CAP vs ref | STOP / CAP vs oracle | mark ratio vs oracle | G0 | G1 | G2 strict | G2 tie | G3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| control `every` | 0.63 / 3.14 / 18.50 | 2.32 | 2.63–3.49 | 369 / 537 (558.5) | 17.93 | – | 0.50 / 0.41 / 0.67 | 1.00 / 1.00 | 1.00 | – | ✗ | – | – | – |
+| L1 `freeze-append` M=0 L=8 | 0.83 / 1.25 / 2.15 | 0.454 | 1.23–1.32 | 0 / 0 | 0.53 | 1.53 | 0.53 / 0.27 / 0.66 | 0.67 / 0.81 | 0.93 | ✓ | ✓ | ✗ COMMA ref, STOP oracle, CAP oracle | ✗ STOP oracle, CAP oracle | ✓ |
+| L4 `freeze-append` M=0 L=12 | 0.83 / 1.28 / 2.15 | 0.479 | 1.23–1.29 | 0 / 0 | 0.53 | 1.53 | 0.50 / 0.21 / 0.65 | 0.79 / 0.82 | 1.05 | ✓ | ✓ | ✗ COMMA ref, CAP oracle | ✗ same | ✓ |
+| L2 `freeze-tail` M=0 L=12 | 0.63 / 1.17 / 2.15 | 0.368 | 1.09–1.22 | 0 / 155 (161.2) | 1.92 (display-only 1.29) | 1.53 | 0.50 / 0.21 / 0.65 | 0.79 / 0.82 | 1.05 | ✓ | ✓ | ✗ COMMA ref, CAP oracle | ✗ same | ✗ |
+| L3 `freeze-prov` K=2 | 0.62 / 1.21 / 2.15 | 0.412 | 1.15–1.35 | 65 / 292 (303.7) | 1.93 | 1.77 | 0.45 / 0.37 / 0.59 | 0.91 / 0.90 | 0.89 | ✓ | ✓ | ✗ CAP ref | ✗ CAP ref (0.588 against 0.644) | ✓ |
+| **C1 `freeze-append` M=1 L=8 (post-hoc)** | 0.84 / 1.43 / 2.15 | 0.624 | 1.36–1.51 | 0 / 0 | 1.16 | 1.97 | 0.57 / 0.33 / 0.66 | 0.76 / 0.84 | 0.95 | ✓ | ✓ | ✗ CAP oracle 0.844 | **✓** | ✓ |
+
+- All `freeze-append` rows use H=0.8 s and MAXNEW=8; `freeze-tail` uses H=0.8
+  s; `freeze-prov` uses Tcap 0.7 s, whole segment.
+- The control is not judged. It fails G1 on Δ95, max and drift (display p95
+  drift +0.63 s).
+- **Every freeze policy brings continuous display-stable p95 from 3.14 s to
+  1.17–1.43 s, and the maximum from 18.5 s to 2.15 s.** The `freeze-append`
+  rows rewrite nothing shown and keep their `revises:false` declaration (0
+  prefix violations, 0 frozen conflicts).
+- **C1 in more detail:**
+  - word lag 0.83 / 1.17 s p50 / p95; raw word-lag p95 0.80 s;
+  - display-stable p95 drift −0.056 s, first window to last;
+  - comma precision 0.44 (22 tp / 28 fp / 63 fn), against L1's 0.33. M=1
+    decides a mark with one word of right context;
+  - model input 10.8 words on average, 13 at most;
+  - punctuation 0.046 core-s per audio-s; whole engine 0.69 core-s per
+    audio-s, RTF 0.21;
+  - mark ratio 0.75 against the reference.
+- **Punctuation calls:** about 26 ms each on average, 40–44 ms at most, in
+  L1 and C1.
+
+### Results: clips
+
+Three clips, 248 reference words, real time. Too few marks to rank on
+quality; shown for latency and rewrites.
+
+| config | display-stable p50 / p95 / max | Δ95 | display revisions / visible rewrites | STOP / COMMA / CAP vs ref |
+|---|---|---|---|---|
+| C0 `every` | 0.63 / 1.59 / 3.92 | 0.78 | 34 / 71 | 0.42 / 0.40 / 0.68 |
+| C1 `freeze-append` M=1 L=8 | 0.87 / 1.35 / 1.99 | 0.54 | 0 / 0 | 0.53 / 0.36 / 0.69 |
+| C2 `freeze-append` M=0 L=12 | 0.83 / 1.23 / 1.83 | 0.42 | 0 / 0 | 0.44 / 0.31 / 0.67 |
+| C3 `freeze-append` M=1 L=12 | 0.87 / 1.35 / 1.99 | 0.54 | 0 / 0 | 0.50 / 0.38 / 0.68 |
+| C4 `freeze-append` M=0 L=8 | 0.83 / 1.23 / 1.83 | 0.42 | 0 / 0 | 0.45 / 0.36 / 0.68 |
+| C5 `freeze-tail` M=0 L=12 | 0.63 / 1.11 / 1.83 | 0.30 | 0 / 30 | 0.44 / 0.31 / 0.67 |
+| C6 `freeze-prov` K=2 | 0.63 / 1.19 / 1.99 | 0.39 | 10 / 52 | 0.36 / 0.36 / 0.62 |
+| C7 `freeze-prov` K=3 | 0.63 / 1.29 / 2.31 | 0.49 | 21 / 63 | 0.42 / 0.31 / 0.63 |
+
+### Outcome
+
+- **Strict reading: 7.7, no policy passes every gate.**
+  - `freeze-append` fails G2 on how close it stays to the full-context
+    oracle: CAP vs oracle 0.844 against 0.88 for M=1 L=8; STOP and CAP vs
+    oracle, and COMMA vs ref, for M=0.
+  - Against the reference, its STOP and CAP are at the full-context model's
+    own level (STOP 0.50–0.57 against a ceiling of 0.50; CAP 0.65–0.66
+    against 0.674).
+  - `freeze-tail` fails G2, and fails G3 on rewrite age: max 1.92 s against
+    H + 0.5 = 1.3 s. That age includes the provisional tail word's own growth
+    (`Conta` → `contact`). Its casing and punctuation part alone (display-only
+    age) is 1.29 s, but G3 was stated on rewrite age before the runs.
+  - `freeze-prov` K=2 fails G2 on CAP vs ref, 0.588 against 0.644. It also
+    rewrites shown text 292 times (303.7 per 10 minutes).
+- **Tie reading: 7.6, `freeze-append` M=1 L=8 H=0.8 s (C1).**
+  - Its only short leg, CAP vs oracle, is 0.036 below the bar.
+  - C1's continuous row is post-hoc: it was run after the rule had been
+    applied. Adopting it needs the owner to fix what the tie clause means.
+    (Settled for Phase 1: see 'Owner decision and confirmation run'.)
+- **L4 added nothing on G2.** It was chosen by Δ95 alone. The replay had
+  already predicted that it would fail G2, and worse than L1; real time
+  reproduced those values exactly. C1 and C3 are the configurations that
+  belong beside L1.
+- **G2 depends on the transducer's raw text, not on host speed.** The raw
+  streams of all five continuous freeze runs were identical, so on
+  the N100 G2 changes only if the transducer's raw text changes there. G1 is
+  the gate the N100 can move.
+
+### Post-hoc variants: OFFLINE REPLAY, not a measurement
+
+The patron review found two casing faults:
+
+- a segment's first word stays lower case after a silence endpoint, even
+  where the reference starts a sentence;
+- the model sometimes returns an all-caps token (`O'CLOCK`).
+
+Two opt-in options address them. Both are off unless given, so no row above
+changes:
+
+- `SEGCAP=1` capitalises a segment's first word after a silence endpoint;
+- `CAPSLC=1` lower-cases a token of 3 or more letters written all in capitals,
+  keeping `I` forms. It also lower-cases real acronyms such as NASA.
+
+Replayed over the continuous raw events [M, dev host, OFFLINE REPLAY, post-hoc;
+`results/freeze/replay/replay-config-20261211T210205.jsonl`]:
+
+| config | CAP vs ref, without → with | CAP vs oracle with | G2 strict | G2 tie |
+|---|---|---|---|---|
+| `freeze-append` M=0 L=8 + both | 0.663 → 0.709 | 0.813 | ✗ | ✗ |
+| `freeze-append` M=1 L=8 + both | 0.665 → 0.713 | 0.838 | ✗ CAP oracle | ✓ |
+| `freeze-prov` K=2 + `SEGCAP` | 0.588 → 0.660 | 0.896 | ✓ | ✓ |
+
+- `SEGCAP` cannot move CAP vs oracle: that leg leaves out each segment's
+  first word.
+- In replay, `freeze-prov` K=2 with `SEGCAP` passes every gate under both
+  readings. It was not a candidate when the rule was fixed, has not been run
+  in real time, and still rewrites shown text 292 times in 9.6 minutes. So it
+  is not a selection under the rule. Its rewrites are the behaviour the patron
+  side argues against: a screen reader or a deaf reader sees text change
+  after reading it.
+
+### Patron-side findings carried to D47
+
+- **Forced endpoints.** Rule 3 (20 s) often ends a segment mid-sentence,
+  sometimes mid-word. In L1, 6 of 66 segment ends were inferred to be forced.
+  (The child's own end reasons, added later, count 8 of 66 on the same raw
+  stream; see 'Owner decision and confirmation run'.)
+  The child's end lines now carry `reason` (`silence`, `forced` or `eof`), and
+  the harness counts them. A client should start a new line only after a
+  silence endpoint. That rule belongs in D47; it is not written there yet.
+  (Written into D47 on 2026-12-11, with the owner's decision.)
+- **Commas.** At M=0 the comma is decided with no right context; M=1 raises
+  comma precision from 0.33 to 0.44 (continuous).
+- **Provisional families** (`freeze-tail`, `freeze-prov`) change text already
+  shown. That suits neither D47's append-only screen-reader region nor roll-up
+  convention, which never re-cases shown text.
+- The client's line layout and the screen-reader region are D47 and Phase 4
+  work. Nothing here changed them.
+
+### N100 cost, estimated [E, unmeasured]
+
+From the dev-host calls above, at 1.5–2.5× slower per core:
+
+- about 40–65 ms per punctuation call, with peaks of about 65–110 ms;
+- about 1.0–1.7 core-s per audio-s for the whole engine, against the 2.0
+  limit;
+- Δ95 about 0.47–0.52 s for L1 and about 0.64–0.69 s for C1, against G1's
+  0.70 s.
+
+C1's headroom is thin, so measure it first on the N100.
+
+### What this does not show
+
+- **Anything about the N100.** Every figure is from the dev host, pinned to
+  four cores of a shared i7-5820K.
+- **Punctuation quality.** The proxy scores agreement with a machine
+  drafter's punctuation, which the full-context model itself matches only at
+  STOP 0.50 / COMMA 0.41 / CAP 0.67. It uses 18 sentence ends and 19 commas
+  repeated about five times, on clean read and spoken English, not film
+  dialogue. A difference of a few marks moves an F1 leg by more than the tie
+  margin.
+- **Lag against a verified reference.** No lag here is against
+  human-verified word timings.
+- **Patron effect.** Nobody read these captions on a phone. The line-break
+  and casing findings come from reading the transcripts, not from a
+  usability session.
+- **Variants.** The post-hoc variants are replay only.
+
+### Owner decision and confirmation run
+
+**The decision (2026-12-11, the owner's words: "adopt freeze append").**
+
+- `freeze-append` is the punctuation freeze policy for the Phase 1 N100 run:
+  - **primary:** M=1 L=8 H=0.8 s (C1), harness preset
+    `zipformer-en-int8+punct-phase1`;
+  - **fallback, faster:** M=0 L=8 H=0.8 s (L1), preset
+    `zipformer-en-int8+punct-phase1-fast`;
+  - both with `SEGCAP=1`. `CAPSLC` stays off, because it lower-cases real
+    acronyms.
+- This resolves the tie-clause question for Phase 1 by accepting
+  `freeze-append`'s reduced punctuation. Punctuation quality is re-judged in
+  Phase 1 on the licensed corpus, with human-verified punctuation and casing,
+  and reported against the full-context (`every`) ceiling of the same audio.
+- The client starts a new line only after a silence endpoint; forced (rule 3)
+  and EOF ends continue the row, and the engine contract carries the end
+  reason. That rule is now in D47 (presentation section).
+- It does not settle D47 OPEN item (e) or the guardrail #1 sign-off.
+
+**The confirmation run.** Both presets, run after the decision and kept
+apart: `./freeze.sh adopted` (clips, then the continuous run, one process at a
+time) and `./freeze.sh adopted-post`, into `results/freeze/rt-adopted/`
+(`summary.md` there; runs 20261211T213438 clips and 20261211T214347
+continuous). Every row carries only `REFERENCE_NOT_HUMAN_VERIFIED`; other
+processes used 0.24–0.31 cores. `punct_replay.py verify` reproduced every
+run's text sequence exactly. The raw transducer stream is identical to the
+earlier C1, L1 and post-hoc runs (same hash; 1,261 events continuous), so
+all seven continuous freeze runs share it.
+
+[M, dev host, unverified refs]. Lags in seconds; F1 with (tp/fp/fn).
+
+| | phase1 clips | phase1 continuous (9.6 min) | phase1-fast clips | phase1-fast continuous |
+|---|---|---|---|---|
+| word lag p50 / p95 | 0.82 / 1.15 | 0.83 / 1.17 | 0.82 / 1.15 | 0.83 / 1.16 |
+| display-stable p50 / p95 / max | 0.87 / 1.35 / 1.99 | 0.84 / 1.43 / 2.13 | 0.83 / 1.23 / 1.83 | 0.83 / 1.25 / 2.15 |
+| Δ95 | 0.54 | 0.625 | 0.42 | 0.453 |
+| per-window display p95 / drift | – | 1.36–1.51 / −0.057 | – | 1.23–1.32 / +0.095 |
+| display revisions / visible rewrites | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| prefix violations / frozen conflicts | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| rewrite age max / screen-reader p95 | 0.84 / 1.99 | 1.16 / 1.97 | 0.53 / 1.55 | 0.53 / 1.53 |
+| STOP vs ref | 0.53 (9/7/9) | 0.566 (47/32/40) | 0.45 (7/6/11) | 0.529 (41/27/46) |
+| COMMA vs ref | 0.36 (5/4/14) | 0.326 (22/28/63) | 0.36 (5/4/14) | 0.266 (19/39/66) |
+| CAP vs ref | 0.72 (29/14/9) | 0.713 (139/78/34) | 0.70 (28/14/10) | 0.712 (135/71/38) |
+| STOP vs oracle | 0.75 (12/4/4) | 0.758 (61/19/20) | 0.67 (10/4/6) | 0.671 (51/20/30) |
+| COMMA vs oracle | 0.67 (8/4/4) | 0.651 (41/19/25) | 0.61 (7/4/5) | 0.545 (36/30/30) |
+| CAP vs oracle | 0.87 (33/7/3) | 0.844 (170/42/21) | 0.83 (31/8/5) | 0.813 (159/41/32) |
+| mark ratio vs ref / vs oracle | 0.68 / 1.00 | 0.75 / 0.95 | 0.59 / 0.89 | 0.73 / 0.93 |
+| punctuation core-s per audio-s | 0.0458 | 0.0461 | 0.0478 | 0.0484 |
+| engine core-s per audio-s (speech / non-speech), RTF | 0.68 / 0.54, 0.21 | 0.69, 0.21 | 0.68 / 0.54, 0.21 | 0.69, 0.21 |
+| WER | 7.7% | 12.2% | 7.7% | 12.2% |
+| false words on non-speech | 0 in 120 s | – | 0 in 120 s | – |
+| segment ends silence / forced / eof | 12 / 3 / 0 | 58 / 8 / 0 | 12 / 3 / 0 | 58 / 8 / 0 |
+
+The child records 8 forced ends where the replay's inference from the same
+raw stream finds 6 ("Patron-side findings" above). The child measures each
+segment from its last recogniser reset in samples; the replay estimates the
+start as the previous end plus whole rule-1 resets up to the first word's raw
+time, which falls after the word's audio. In segments 39 and 64 that counts
+one reset too many and puts the segment at 17.92 s instead of 20.16 s, so the
+replay calls them silence ends. With the inferred reasons `SEGCAP` would also
+capitalise the first word of segments 40 and 65 (`before us`), both
+mid-sentence. The replay predictions in "Post-hoc variants" used the inferred
+reasons; every real-time figure in this section, and `punct_replay.py
+verify`, uses the child's recorded ones.
+
+The full-context ceiling (oracle against the reference, continuous) is
+unchanged: STOP 0.50, COMMA 0.408, CAP 0.674.
+
+Gates on the continuous rows (`punct_replay.py gates`):
+
+| config | Δ95 | G0 | G1 | G2 strict (failing legs) | G2 tie (failing legs) | G3 |
+|---|---|---|---|---|---|---|
+| phase1 (M=1 L=8 H=0.8, `SEGCAP=1`) | 0.625 | ✓ | ✓ | ✗ CAP oracle 0.844 < 0.88 | ✓ | ✓ |
+| phase1-fast (M=0 L=8 H=0.8, `SEGCAP=1`) | 0.453 | ✓ | ✓ | ✗ COMMA ref 0.266 < 0.306; STOP oracle 0.671 < 0.75; CAP oracle 0.813 < 0.88 | ✗ STOP oracle 0.671; CAP oracle 0.813 | ✓ |
+
+- **Outcomes:** strict reading 7.7, no policy passes; tie reading 7.6, the
+  primary. The fallback passes neither reading; it is kept as the faster
+  configuration (the owner's term; N100 cost above [E]), and which one Phase
+  1 carries forward is decided on the N100 results.
+- **`SEGCAP` changed only the capital on segment-first words after a silence
+  endpoint.** Against the earlier runs without it, update by update: the same
+  number of updates and the same segment and final flags; every differing
+  token is a segment's first word, differing only in its first letter's case.
+  Lag, rewrites, every mark (STOP and COMMA against both targets), mark ratio
+  and punctuation compute are unchanged.
+  - CAP vs ref, continuous: 0.665 → 0.713 (C1) and 0.663 → 0.712 (L1). The
+    replay rows above had `CAPSLC` on as well, so C1 matching its replay
+    figure exactly is a coincidence, not a confirmation of the replay. Both now
+    clear the 0.644 bar without the tie allowance.
+  - CAP vs oracle is unchanged (0.844, 0.813): that leg leaves out each
+    segment's first word.
+  - Clips, CAP vs ref: C1 0.69 → 0.72, C4 (M=0 L=8) 0.68 → 0.70.
+  - In the continuous run it capitalised 42 of the 66 segment starts, all
+    after a silence endpoint; 15 more starts after silence were already
+    capitalised, and no start after a forced end was touched.
+  - **It also adds wrong capitals:** CAP true positives rose by 21 and false
+    positives by 14 (C1 64 → 78, L1 57 → 71), capitals after pauses where the
+    reference continues a sentence in lower case.
+- **Latency is unchanged from the runs without `SEGCAP`:** C1 continuous
+  0.84 / 1.43 / 2.13 s against 0.84 / 1.43 / 2.15 s, drift −0.057 against
+  −0.056 s; L1 0.83 / 1.25 / 2.15 s against the same, drift +0.095 against
+  +0.094 s. Emission stamps differ by at most 0.03 s, ordinary run-to-run
+  timing, over a byte-identical raw stream.
+- **Checks after the run:** `harness/test_punct_metrics.py` (including the
+  `SEGCAP`, `CAPSLC` and end-reason checks) and `./freeze.sh checks`, 0
+  failures; validation again reproduced the baseline (34 and 369 display
+  revisions).
+
+None of this is evidence for the N100, and the quality figures are the same
+proxy as above: machine-drafted punctuation, 18 sentence ends and 19 commas.
+
+### Reproduce
+
+```sh
+cd spikes/asr
+./freeze.sh checks
+./freeze.sh prescreen
+C4_OPTS=M=0,L=8,H=0.8 ./freeze.sh clips
+L1_OPTS=M=0,L=8,H=0.8 ./freeze.sh long
+L4_OPTS=M=0,L=12,H=0.8 ./freeze.sh long4
+./freeze.sh posthoc
+./freeze.sh post
+./freeze.sh adopted        # after the owner's decision
+./freeze.sh adopted-post
+```
+
+Run one stage at a time. The real-time stages need the CPUs to themselves.
+`results/baseline/` is only read. Output goes to `results/freeze/`, which is
+git-ignored.

@@ -1818,3 +1818,51 @@ exactly as it did, and nothing in the patron page comes from this work. `make
 check` and CI do not run the spike, and models, audio, transcripts and run
 output stay out of git. Phase 1 waits on an N100, a licensed corpus with human
 word timings, legal review, and the accuracy threshold (B9).
+
+## Words that stay put: the punctuation freeze policy (D47)
+
+The dev-host baseline had left the primary live-transcription candidate over
+its own budget for a reason that had nothing to do with recognition: the
+separate punctuation model re-punctuated the whole open segment on every
+update, so words already on screen were re-cased and re-punctuated — 537
+times in a 9.6-minute continuous run, once 18.5 s after the word was spoken.
+Display-stable p95 was 3.14 s against a proposed 2.5 s.
+
+### What was tried
+
+Three independent designs became three families, each a `--punct-mode` of the
+spike's engine child: `freeze-append` (a word is shown once the next one
+starts, its mark decided M words later, nothing shown ever changes),
+`freeze-tail` (only the newest word may change) and `freeze-prov` (the model's
+guess is shown and frozen after K punctuation runs). The decision rule —
+latency, integrity, punctuation quality against both the reference and the
+same model run with full context, family order by readability — was written
+down before any real-time run, so that a policy which simply never punctuates
+could not win.
+
+### What it showed [M, dev host, unverified machine refs]
+
+Every family cut continuous display-stable p95 to 1.17–1.43 s and the worst
+word to about 2.15 s. `freeze-append` did it with nothing rewritten and a
+bounded model input of about 11 words, at 0.05 core-s per audio-second. The
+price is punctuation: against the reference its sentence ends and capitals sit
+at the full-context model's own level, its commas below it, and it agrees with
+the full-context model's capitals 84% of the time against a bar of 88%. So the
+rule's outcome turned on whether "differences under 0.05 count as ties" —
+strictly, nothing passed. The owner settled it for Phase 1: `freeze-append`,
+M=1 as primary and the faster M=0 beside it.
+
+The patron review found two things the numbers did not. The 20 s forced
+endpoint was becoming a line break mid-sentence, leaving "nothing" alone on a
+row; the engine now says why a segment ended, and D47 now starts a new line
+only after a silence. And sentences after a pause began in lower case; the
+first word after a silence endpoint is now capitalised, which a confirmation
+run showed changes those capitals and nothing else.
+
+### What it is not
+
+The quality evidence is 18 sentence ends and 19 commas, machine-drafted and
+looped. Phase 1 re-judges punctuation on licensed audio with human-verified
+punctuation and casing. Nothing here was measured on an N100, where the
+primary's latency margin is thin enough [E] that the faster setting runs
+beside it.

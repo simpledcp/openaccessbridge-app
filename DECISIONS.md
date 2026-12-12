@@ -1380,8 +1380,11 @@ namespace and real hardware", not "the entire network posture".
 
 > **ACCEPTED IN PART, 2026-12-11.** The product owner accepted this record's
 > proposal (gate item 1 below) and its defaults for OPEN items (a), (b), (c), (d)
-> and (f) as written. Two sign-offs are still outstanding, and Phase 1 does not
-> start until both are written down: the accuracy pass threshold (gate item 2,
+> and (f) as written. The same day the owner adopted `freeze-append` as the
+> punctuation freeze policy for the Phase 1 N100 run ("adopt freeze append"),
+> accepting its reduced punctuation for Phase 1 (budget section). Two
+> sign-offs are still outstanding, and Phase 1 does not start until both are
+> written down: the accuracy pass threshold (gate item 2,
 > OPEN item (e)) and the brief owner's acceptance of the guardrail #1 reading
 > (gate item 3). The owner also offered a GTX 1080 for the dev host; B9 records
 > what it is for (reference tooling) and what it is not (evidence for any go
@@ -1520,9 +1523,70 @@ ASR gets its own:
     behind the tail and never touch them again. Phase 1 measures it with the
     policy on. `--punct-mode endpoint` is not that policy: it shows no
     punctuation until the segment ends, then rewrites the segment at once.
-  - The configuration must declare `revises:true` in the engine contract below,
-    or the contract's check must cover display text (casing and punctuation),
-    not only words.
+
+    **Adopted 2026-12-11: `freeze-append`, for the Phase 1 N100 run.** Three
+    policy families were measured on the dev host under a decision rule fixed
+    before the real-time runs (`spikes/asr/BASELINE.md`, "Punctuation freeze
+    policy (2026-12-11)"). Every freeze policy brought continuous
+    display-stable p95 from 3.14 s to 1.17–1.43 s, and the maximum from 18.5 s
+    to 2.15 s. `freeze-append` rewrote nothing shown and keeps
+    `revises:false`: a word is shown once the next one starts, its mark is
+    decided M words later, and nothing shown is changed. [M, dev host,
+    unverified refs.]
+
+    The rule's outcome turned on its tie clause ("differences under 0.05 F1
+    count as ties"). Read strictly, no policy passed: `freeze-append` failed
+    on fidelity to the same model run with full context (CAP 0.844 against a
+    bar of 0.88 for M=1 L=8; for M=0, CAP and, at L=8, STOP against that
+    model), and for M=0 also on COMMA against the reference (0.266 against
+    0.306), although against the reference its STOP and CAP were at the
+    full-context model's own level.
+    Read as ties, the rule selected `freeze-append` M=1 L=8 H=0.8 s, whose
+    continuous run was made after the rule had been applied.
+
+    **The owner's decision (2026-12-11, "adopt freeze append")** settles that
+    question for Phase 1 by accepting `freeze-append`'s reduced punctuation:
+    - **Primary:** `freeze-append` M=1 L=8 H=0.8 s (harness preset
+      `zipformer-en-int8+punct-phase1`).
+    - **Fallback, faster:** `freeze-append` M=0 L=8 H=0.8 s
+      (`zipformer-en-int8+punct-phase1-fast`).
+    - **Both with `SEGCAP=1`:** a segment's first word is capitalised after a
+      silence endpoint (presentation section). `CAPSLC` stays off, because it
+      lower-cases real acronyms.
+    - **Punctuation quality is re-judged in Phase 1**, on the licensed corpus
+      with human-verified punctuation and casing, and reported against the
+      full-context (`every`) ceiling of the same audio.
+
+    A confirmation run of both presets, made after the decision [M, dev host,
+    unverified refs; continuous 9.6 min; `spikes/asr/BASELINE.md`, "Owner
+    decision and confirmation run"]:
+    - **Primary:** display-stable 0.84 / 1.43 s p50 / p95, max 2.13 s; Δ95
+      0.625 s against the rule's 0.70 s; 0 rewrites. STOP / COMMA / CAP
+      against the reference 0.566 / 0.326 / 0.713, where the full-context
+      model itself reaches 0.50 / 0.408 / 0.674; CAP against the full-context
+      model 0.844. It passes every gate under the tie reading, and strictly
+      fails only that CAP leg.
+    - **Fallback:** 0.83 / 1.25 s, max 2.15 s; Δ95 0.453 s; 0 rewrites;
+      0.529 / 0.266 / 0.712 against the reference. It fails STOP and CAP
+      against the full-context model under either reading, and COMMA against
+      the reference read strictly (0.266 against 0.306).
+    - **`SEGCAP` changed only those capitals.** CAP against the reference rose
+      from 0.665 to 0.713 (primary) and from 0.663 to 0.712 (fallback); lag and
+      every mark were unchanged. It also adds 14 wrong capitals, where the
+      reference continues a sentence after a pause.
+
+    This quality gate depends on the transducer's raw text, not on host speed:
+    the raw streams were identical across all seven continuous freeze runs.
+    The latency margin is different: on the N100 the primary's Δ95 may be
+    0.64–0.69 s [E, unmeasured], so it is measured first there, with the
+    fallback beside it. The quality evidence is machine-drafted punctuation,
+    18 sentence ends and 19 commas repeated about five times, and the quality
+    figures are a proxy.
+  - As first measured (`--punct-mode every`), the configuration must declare
+    `revises:true` in the engine contract below, or the contract's check must
+    cover display text (casing and punctuation), not only words. The adopted
+    `freeze-append` declares `revises:false`, and the harness's exact prefix
+    check found no update that broke it in any run.
   - Nemotron EN made 0 display revisions; its display-stable p95 (1.33–1.54 s
     against 1.01–1.23 s word lag, 1–4 threads) is a comma or full stop attaching to the
     newest word one update later, not a rewrite [M, dev host, unverified refs].
@@ -1552,7 +1616,7 @@ included, lag to engine output (the hop to the phone is not in it):
 
 | Engine | Threads | Word lag p50 / p95 | Display-stable p95 |
 |---|---|---|---|
-| Zipformer+punct | 1–4 | 0.59–0.60 / 0.83–0.84 s | 1.59–1.60 s clips; **3.14 s continuous** (2 threads) |
+| Zipformer+punct | 1–4 | 0.59–0.60 / 0.83–0.84 s | 1.59–1.60 s clips; **3.14 s continuous** (2 threads, `every`; 1.25–1.43 s with the adopted `freeze-append`, budget section) |
 | Nemotron EN 560 | 1 | 0.74 / 1.23 s | 1.54 s |
 | Nemotron EN 560 | 2–4 | 0.53–0.60 / 1.01–1.08 s | 1.33–1.40 s |
 | Nemotron 3.5 160 | 2–4 | 0.37–0.41 / 0.69–0.73 s | 0.85–0.89 s (not eligible: punctuation partial) |
@@ -1599,8 +1663,8 @@ this record uses throughout.
   candidate is English-only and will render it as confident English nonsense;
   DCMP 604's `[speaking <Language>]` needs language identification nobody has, so
   that rule is dropped), speaker attribution (a line spoken before a cut appears
-  after it; roll-up merges speakers; an engine endpoint gives a plain line break,
-  never `>>`), overlapping speakers, and character names. ASR is below the
+  after it; roll-up merges speakers; a silence endpoint gives a plain line
+  break, never `>>`), overlapping speakers, and character names. ASR is below the
   plan's own "accessibility-critical caption rendering subset"
   (`buildplan.md:1036`), and the label says so by saying what is missing.
 - Internal identifiers match the name: `TrackLiveTranscript`,
@@ -1630,14 +1694,21 @@ this record uses throughout.
   D-Cinema set also allows ♪; v1 never emits it, because it has no music or
   sound tags, so an engine's ♪ (Whisper emits them) is dropped and counted
   like any other unwanted character.
-- **Line layout happens on the client.** The server sends words and segment
-  boundaries; the client lays out lines for its actual width, with 30
+- **Line layout happens on the client.** The server sends words, segment
+  boundaries and each boundary's end reason (`silence`, `forced`, `eof`); the
+  client lays out lines for its actual width, with 30
   characters as the target at the default size. Today's page caps `.caption`
   at `max-width: 22ch` (`internal/web/assets/patron.css:53`, working tree), so
   the 30-character target needs a CSS change in Phase 4. Server-composed rows would re-wrap at
   large A+ sizes inside an `overflow: hidden` stage and silently lose the top of
   the window — for exactly the low-vision deaf patrons who use A+
   (`buildplan.md:505`).
+- **A new line only after a silence endpoint** (2026-12-11, with the freeze
+  policy's adoption). A forced end (rule 3's 20 s limit, which often falls
+  mid-sentence and sometimes mid-word) and the end of input continue the
+  row; the engine contract and the hub carry the end reason so the client
+  can tell them apart. The first word after a silence endpoint is capitalised
+  (`SEGCAP`, budget section); no full stop is added at a segment boundary.
 - **Screen readers get a separate, off-screen, append-only live region** that
   announces only newly shown words; the visual window is `aria-hidden`. The
   current stage is `aria-live="polite" aria-atomic="true"`, which would re-read
@@ -1738,7 +1809,7 @@ of 2026-12-11:
 
 | Role | Candidate | Licence | Status |
 |---|---|---|---|
-| Primary | sherpa-onnx streaming Zipformer-en 2023-06-26 int8 + online punctuation/casing model | Apache-2.0 per the model cards; **not reviewed** | Not cleared until reviewed: the punctuation model's licence comes only from its Hugging Face card, its training data was not reviewed, and neither archive has a publisher hash. Trained on LibriSpeech read speech only — its real accuracy risk. Needs a punctuation freeze policy before Phase 1 (budget section). |
+| Primary | sherpa-onnx streaming Zipformer-en 2023-06-26 int8 + online punctuation/casing model | Apache-2.0 per the model cards; **not reviewed** | Not cleared until reviewed: the punctuation model's licence comes only from its Hugging Face card, its training data was not reviewed, and neither archive has a publisher hash. Trained on LibriSpeech read speech only — its real accuracy risk. Phase 1 runs it with the adopted `freeze-append` punctuation freeze policy: preset `zipformer-en-int8+punct-phase1`, fallback `zipformer-en-int8+punct-phase1-fast` (budget section). |
 | Primary | Nemotron Speech Streaming EN 0.6B, 560 ms, int8 | NVIDIA Open Model License (2025-10-24) | Needs review: Notice file required; rights **terminate automatically** if a safety guardrail is bypassed; litigation termination, indemnity, export control. Likely N305-only [E] (OPEN item (c)). |
 | Licence fallback | Nemotron 3.5 ASR Streaming 0.6B, **560 ms export** | OpenMDW-1.1 | Permissive. The 160 ms export **fails criterion 2 on the dev host** — 2.22 core-s per audio-second (RTF 0.86) at 2 threads, 3.19 (RTF 0.59) at 4 [M, dev host] — so Phase 1 adds the 560 ms export as the likely fallback (1.00 core-s/s, RTF 0.41, at 2 threads; 8.1% WER on the clean clips [M, dev host, unverified refs]), and still runs the 160 ms export on the N100, because CPU scaling to the N100 is unknown in both directions (What is not proven). Punctuation and casing came back **partial** on some clips for both exports; since the budget requires them, the fallback may fail on that alone. |
 | Baseline | whisper.cpp tiny.en and base.en, Silero VAD | MIT for whisper.cpp; model-card licence tags disagree [U] | The comparison every reviewer will ask for. With 2 s chunks, each wrote the word "you" 7 times on the synthetic `music30` clip — Silero passed synthesised music as speech — about 140 false words per 10 minutes on that clip, against criterion 5's 1 [M, dev host]. |
@@ -1837,7 +1908,11 @@ code.
     emitted.
   - `{"t":"text","seg":N,"a0":ms,"a1":ms,"text":"…","conf":x}` for each update,
     where `seg` is the segment number, `a0`/`a1` its audio-time span, and `text`
-    the segment so far.
+    the segment so far. The update that ends a segment also carries its end
+    reason, `"reason":"silence"`, `"forced"` (rule 3's length limit; inferred:
+    sherpa-onnx does not report which endpoint rule fired,
+    `punct_policy.end_reason`) or `"eof"`; the client starts a new line only
+    after `silence` (presentation section).
   - `{"t":"stats","cpu_ms":…,"rss":…,"rtf":…}` periodically.
   A child that declared `revises:false` and emits an update that is not a prefix
   extension of the segment's previous text — **compared as displayed, casing
@@ -1845,11 +1920,15 @@ code.
   warned, not silently accepted. A transducer with the separate punctuation
   model rewrites casing and punctuation (budget section), so as measured it
   must declare `revises:true` unless a freeze policy makes it append-only. The
-  spike's engine (`spikes/asr/engines/sherpa_engine.py`) speaks a different
-  stdout protocol (`ev`/`seg`/`final`/`text`; no `a0`/`a1`, no `conf`) and
-  declares `revises` once in its `ready` line, `true` when the punctuation
-  model is loaded, and the harness flags `UNDECLARED_REVISIONS` against that
-  declaration; this contract is what Phase 3's child implements. `conf` is only useful if Phase 1 shows confidence tracks errors
+  adopted `freeze-append` policy does, by construction, and declares
+  `revises:false`. The spike's engine (`spikes/asr/engines/sherpa_engine.py`)
+  speaks a different stdout protocol (`ev`/`seg`/`final`/`text`; no
+  `a0`/`a1`, no `conf`; an end line carries `reason`: `silence`, `forced` or
+  `eof`) and declares `revises` once in its `ready` line, as its punctuation
+  mode's own declaration (`false` for `freeze-append` and no punctuation,
+  `true` for `every`, `endpoint` and the provisional freeze modes); the harness flags `UNDECLARED_REVISIONS` and
+  `PREFIX_VIOLATION` against that declaration. This contract is what Phase
+  3's child implements. `conf` is only useful if Phase 1 shows confidence tracks errors
   (states section).
 - **stderr is discarded, or reduced to an error class.** The 512-byte
   `tailWriter` (`internal/audio/encode/stream.go:150,399-416`) must not be
@@ -1875,9 +1954,9 @@ code.
     the clips were joined with no silence, rule-2 resets and carried state are
     the remaining suspects.
   - Word lag did not drift over the 10 minutes; CPU held at 0.69–0.71 cores.
-    Display-stable p95, by 2-minute window, was 2.63 s in the first window and
-    3.26–3.49 s in every later one: the first window is the low one, not the
-    start of an upward trend.
+    Display-stable p95 (`--punct-mode every`), by 2-minute window, was 2.63 s
+    in the first window and 3.26–3.49 s in every later one: the first window
+    is the low one, not the start of an upward trend.
   - RSS rose steadily, a slope of 44–57 MB/h. Ten minutes cannot tell a leak
     from warm-up.
   - The 3 h Phase 1 run measures errors near resets, RSS growth and lag drift,
@@ -1994,8 +2073,8 @@ not effort. Field validation waits on B3.
 | Phase | Work | Gate |
 |---|---|---|
 | 0 — this record (~2 days) | D47 | The three sign-offs at the top. Item 1 and the defaults signed 2026-12-11; items 2 and 3 open. |
-| 1 — measurement spike (2–3 weeks) | The harness in `spikes/asr/` (built; dev-host baseline in `spikes/asr/BASELINE.md`, re-run after its review's fixes: CPU counted to process exit and reported on speech items only, references bound to their audio by sha256 and refused when invalid even with `--allow-unverified-refs`, lyrics reported apart from criterion 5, and the appliance's `FramesDropped` read from the media log with `--appliance-log` — implemented, but not yet exercised, because no appliance ran under the baseline. Still missing: a spin-free CPU figure, because sherpa-onnx 2.0.4 exposes no spin control, and the cost of a C engine child, because the spike's sherpa child is Python). Idle N100 (check `avx_vnni` and memory configuration); load of 2× opusenc at 10 ms (D25), Pion SRTP fan-out to **100 clients** (the D11 cap of Low-Cost Replacement, the worst case), and WebSocket fan-out — the Pion and WebSocket load generators **do not exist yet** and are Phase 1 work. Media and asr share cores, unpinned, as they would on the appliance. Shortlist above. Corpus: licensed film-like dialogue over music with human references and human-verified word timings; a non-speech reel; a foreign-language clip; an analog-input and level set. **Deliverables before the go decision:** the punctuation freeze policy, and a named music/audio-event gate whose CPU and lag are counted inside criteria 1 and 2. | **Go only if all six hold for at least one model:** (1) word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s, display-stable for any configuration that rewrites shown text, with the count of reference words the engine never matched reported beside it; (2) ASR steady-state CPU ≤ 2.0 core-seconds per audio-second AND RTF ≤ 0.5 at its thread count, on speech, counted to process exit, gate included, with no lag drift over a 3 h run; (3) the HI path stays within D10 with zero added frame drops; (4) word accuracy on the licensed corpus with human references, gate on, reported next to 98–99%, meets the threshold set beforehand; (5) false words on the non-speech reel ≤ 1 per 10 minutes after the gate (songs with lyrics reported separately); (6) model licence cleared for commercial redistribution by someone qualified to review it. **What Phase 1 can actually measure for 1, 3 and 5:** (1) word lag to engine output, plus the hop from a stand-in WebSocket sender to a phone on the same Wi-Fi measured separately, judged on the sum and labelled as a sum — the true end-to-end figure is re-measured at the Phase 3 gate; (3) a proxy, labelled as one: the media process's `FramesDropped` (`internal/audio/encode/stream.go:75-77`) and status before and after every run, plus encoder-path delay — D10 is glass-to-ear and needs the §11.4 loopback rig, which waits on B3; (5) requires the gate above to exist first. Also measured, not a go criterion: whether per-segment confidence separates bad text from good (states section). No-go options: an N305 SKU, accept a Whisper-class ~2–3 s budget, or stop. |
-| 2 — integration with a fake engine (3–5 weeks; can overlap 1) | Tap, `pcm-tap.sock`, asr supervisor and uid, resampler, pure-Go fake engine, hub ownership and `source`/`lag_ms` fields, arbiter, readiness and warnings, formatter, systemd unit and compose service, invariants. | CI green with the new invariants; fake-engine path lag ≤ 100 ms [E target]. |
+| 1 — measurement spike (2–3 weeks) | The harness in `spikes/asr/` (built; dev-host baseline in `spikes/asr/BASELINE.md`, re-run after its review's fixes: CPU counted to process exit and reported on speech items only, references bound to their audio by sha256 and refused when invalid even with `--allow-unverified-refs`, lyrics reported apart from criterion 5, and the appliance's `FramesDropped` read from the media log with `--appliance-log` — implemented, but not yet exercised, because no appliance ran under the baseline. Still missing: a spin-free CPU figure, because sherpa-onnx 2.0.4 exposes no spin control, and the cost of a C engine child, because the spike's sherpa child is Python). Idle N100 (check `avx_vnni` and memory configuration); load of 2× opusenc at 10 ms (D25), Pion SRTP fan-out to **100 clients** (the D11 cap of Low-Cost Replacement, the worst case), and WebSocket fan-out — the Pion and WebSocket load generators **do not exist yet** and are Phase 1 work. Media and asr share cores, unpinned, as they would on the appliance. Shortlist above. Corpus: licensed film-like dialogue over music with human references, human-verified word timings, and human-verified punctuation and casing; a non-speech reel; a foreign-language clip; an analog-input and level set. **Deliverables before the go decision:** the punctuation freeze policy — delivered 2026-12-11: `freeze-append`, presets `zipformer-en-int8+punct-phase1` (M=1 L=8 H=0.8 s, primary) and `zipformer-en-int8+punct-phase1-fast` (M=0, fallback), both `SEGCAP=1`, with punctuation quality re-judged on the licensed corpus (budget section) — and a named music/audio-event gate whose CPU and lag are counted inside criteria 1 and 2, which does not exist yet. | **Go only if all six hold for at least one model:** (1) word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s, display-stable for any configuration that rewrites shown text, with the count of reference words the engine never matched reported beside it; (2) ASR steady-state CPU ≤ 2.0 core-seconds per audio-second AND RTF ≤ 0.5 at its thread count, on speech, counted to process exit, gate included, with no lag drift over a 3 h run; (3) the HI path stays within D10 with zero added frame drops; (4) word accuracy on the licensed corpus with human references, gate on, reported next to 98–99%, meets the threshold set beforehand; (5) false words on the non-speech reel ≤ 1 per 10 minutes after the gate (songs with lyrics reported separately); (6) model licence cleared for commercial redistribution by someone qualified to review it. **What Phase 1 can actually measure for 1, 3 and 5:** (1) word lag to engine output, plus the hop from a stand-in WebSocket sender to a phone on the same Wi-Fi measured separately, judged on the sum and labelled as a sum — the true end-to-end figure is re-measured at the Phase 3 gate; (3) a proxy, labelled as one: the media process's `FramesDropped` (`internal/audio/encode/stream.go:75-77`) and status before and after every run, plus encoder-path delay — D10 is glass-to-ear and needs the §11.4 loopback rig, which waits on B3; (5) requires the gate above to exist first. Also measured, not a go criterion: whether per-segment confidence separates bad text from good (states section). No-go options: an N305 SKU, accept a Whisper-class ~2–3 s budget, or stop. |
+| 2 — integration with a fake engine (3–5 weeks; can overlap 1) | Tap, `pcm-tap.sock`, asr supervisor and uid, resampler, pure-Go fake engine, hub ownership and `source`/`lag_ms`/end-reason fields, arbiter, readiness and warnings, formatter, systemd unit and compose service, invariants. | CI green with the new invariants; fake-engine path lag ≤ 100 ms [E target]. |
 | 3 — real engine (2–3 weeks) | Pinned prebuilt sherpa-onnx/onnxruntime for amd64 and arm64, engine child, multi-arch Docker and CI stage, signed model-bundle kind with streaming verifier. | Offline build reproduces; sha-verified model loads; end-to-end lag on recorded speech within ±20% of Phase 1 [E]. |
 | 4 — patron UX and staff tools (1.5–2 weeks) | Grade, hint and states; client-side layout; append-only screen-reader region; scrollback; staff acknowledgement. | Deaf and hard-of-hearing usability session; screen-reader and braille check; test at maximum A+; labelling review against §5.4 and D40. |
 | 5 — real HI and field (after B3, inside Phase 9) | Live HI capture in an auditorium; ACSP activation on the target server; legal review of positioning. | Field word lag and accuracy within this budget; no HI regressions; legal sign-off. |
@@ -2013,12 +2092,20 @@ trust than it has earned.
   output only (not to a phone), and against machine-drafted word timings that
   nobody has checked; swapping one machine reference for another halved or
   doubled the research's figures.
-- **The primary candidate's budget-eligible configuration is over the budget
-  on the dev host.** Zipformer+punct's display-stable p95 is 3.14 s in
-  continuous running, over 2.5 s, because the punctuation model rewrites shown
-  text; no freeze policy exists yet [M, dev host, unverified refs]. That
-  figure rests on unverified references; the cause, rewriting text already
-  shown (up to 18.5 s later), does not.
+- **The primary candidate's punctuation is adopted, not proven good.** As
+  first measured (`--punct-mode every`), Zipformer+punct's display-stable p95
+  is 3.14 s in continuous running, over 2.5 s, because the punctuation model
+  rewrites shown text (up to 18.5 s later). The adopted append-only
+  `freeze-append` policy brings that p95 to 1.25–1.43 s, with nothing
+  rewritten [M, dev host, unverified refs; 2026-12-11]. The owner adopted it
+  for Phase 1 knowing that the primary fails the rule's punctuation-quality
+  gate read strictly, and the fallback under either reading (budget section). That gate is itself a proxy: scored against
+  machine-drafted punctuation, on 18 sentence ends and 19 commas repeated
+  about five times, from clean read and spoken English, not film dialogue.
+  Phase 1 re-judges punctuation quality against human-verified punctuation
+  and casing. Every one of these figures rests on the dev host and on
+  unverified references. The cause of the original failure, rewriting text
+  already shown, does not.
 - **Accuracy evidence is anecdotal**: three clean speech clips in the harness
   (WER 7.1–14.5%), one an audiobook reading that may be in the Zipformer's
   training data (LibriVox/LibriSpeech), all scored against machine references;

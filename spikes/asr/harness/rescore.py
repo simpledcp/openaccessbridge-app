@@ -11,6 +11,13 @@ unchanged, because they do not depend on the reference. Lag, WER, revisions
 and the reference block are recomputed, and the row gets `rescored_utc`.
 Speech rows whose transcript is missing are copied as they are, with the flag
 NOT_RESCORED.
+
+Punctuation-policy metrics (run.policy_metrics) are recomputed too. When
+tools/punct_oracle.py has written <run_id>.oracle.json (in --oracle-dir, or
+next to the transcript), the row also gets punct_q_oracle (final display
+against the same model with full segment context on the run's own
+segmentation) and punct_q_ceiling (that oracle against the reference). The
+oracle is computed after the run, so its cost is in no measured figure.
 """
 import argparse
 import datetime as dt
@@ -31,6 +38,9 @@ def main():
     ap.add_argument("--long-lag-window-s", type=float, default=30.0)
     ap.add_argument("--force-per-loop", action="store_true",
                     help="score long runs with the per-loop alignment even when a full one is affordable (to check it)")
+    ap.add_argument("--oracle-dir", action="append", default=[],
+                    help="directory holding <run_id>.oracle.json from tools/punct_oracle.py (repeatable; "
+                         "the transcript's own directory is always searched)")
     ap.add_argument("jsonl", nargs="+")
     a = ap.parse_args()
     items = {i["id"]: i for i in run.load_corpus(a.corpus, [])}
@@ -44,20 +54,38 @@ def main():
             r = json.loads(line)
             tp = os.path.join(base, r.get("transcript_file", ""))
             if r["kind"] != "speech":
+                # no reference to score against; re-derive the rewrite counts and the policy flags
+                if os.path.exists(tp):
+                    ns = metrics.score_nonspeech([tuple(e) for e in json.load(open(tp))["events"]])
+                    r.update({k: ns[k] for k in ("revisions_display", "prefix_violations", "visible_rewrites")})
+                    flags = set(r["flags"]) - {"PREFIX_VIOLATION", "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS"}
+                    if r.get("declared_revises") is False and ns["revisions_display"]:
+                        flags.add("UNDECLARED_REVISIONS")
+                    r["flags"] = sorted(flags | set(run.policy_flags(r)))
                 out.write(json.dumps(r) + "\n")
                 continue
             if not os.path.exists(tp):
                 r["flags"] = sorted(set(r["flags"]) | {"NOT_RESCORED"})
                 out.write(json.dumps(r) + "\n")
                 continue
-            ev = [tuple(e) for e in json.load(open(tp))["events"]]
+            tj = json.load(open(tp))
+            ev = [tuple(e) for e in tj["events"]]
+            ext = [tuple(e) for e in tj["ext"]] if tj.get("ext") else None
+            raw = [tuple(e) for e in tj["raw"]] if tj.get("raw") else None
+            oracle = None
+            for d in a.oracle_dir + [os.path.dirname(tp)]:
+                op = os.path.join(d, r["run_id"] + ".oracle.json")
+                if os.path.exists(op):
+                    oracle = json.load(open(op))
+                    break
             its = [items[i] for i in r["items"]]
             loops = r.get("loops", 1)
-            words, ends, refs, off = [], [], [], 0.0
+            words, ends, refs, off, rtoks = [], [], [], 0.0, []
             for _ in range(loops):
                 for it in its:
                     ref, w, en = run.load_ref(it)
                     refs.append(ref)
+                    rtoks += [x for x, _s, _e in ref["words"]]
                     words += w
                     ends += [x + off for x in en]
                     off += len(run.read_wav16(it["audio_path"])) / 32000.0
@@ -76,11 +104,15 @@ def main():
                 r.update(run.drift(win))
             verified = all(run.refs_tool.verified(x) for x in refs)
             r["reference"] = run.reference_block(its, refs)
-            flags = set(r["flags"]) - {"REFERENCE_NOT_HUMAN_VERIFIED"}
+            flags = set(r["flags"]) - {"REFERENCE_NOT_HUMAN_VERIFIED", "PREFIX_VIOLATION", "STABLE_VIOLATION",
+                                       "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS"}
             if not verified:
                 flags.add("REFERENCE_NOT_HUMAN_VERIFIED")
             if r.get("declared_revises") is False and sc["revisions_display"]:
                 flags.add("UNDECLARED_REVISIONS")
+            r.update(run.policy_metrics(ev, ext, raw, words, ends, rtoks, sc, oracle))
+            r["oracle"] = "yes" if oracle is not None else None
+            flags |= set(run.policy_flags(r))
             r["flags"] = sorted(flags)
             r.update({
                 "word_lag_s": run.summarise_lags(sc["lags"]),

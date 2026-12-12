@@ -27,16 +27,21 @@ or against the budget.
 | `manifest.tsv` | Every engine, model and source archive, with the pinned URL, sha256, size and licence. |
 | `fetch.sh` | Downloads, or seeds from a local mirror, everything in the manifest into `$ASR_SPIKE_CACHE` and verifies each sha256. Creates the venv and builds whisper.cpp v1.9.6 and `engines/whisper_engine.cpp`. |
 | `requirements.txt` | Pinned Python packages for the venv. |
-| `engines/sherpa_engine.py` | Engine child for sherpa-onnx online transducers, plus the in-line punctuation/casing model. |
+| `engines/sherpa_engine.py` | Engine child for sherpa-onnx online transducers, plus the in-line punctuation/casing model driven by a commit policy. |
+| `engines/punct_policy.py` | The punctuation commit policies (`--punct-mode`), pure: no clock, no I/O. Imported by the engine child and by the replay tools, so both run identical code. |
 | `engines/whisper_engine.cpp` | Engine child for whisper.cpp with Silero VAD: fixed 2 s chunks, VAD-gated, append-only. |
 | `harness/run.py` | The harness. It paces audio in real time into an engine child, stamps every emission, and measures CPU and RSS. |
 | `harness/metrics.py` | Normalisation, WER, word lag and revision counting. Pure functions. |
 | `harness/media_load.py` | Two gst-launch opusenc pipelines built exactly like D25's encoder, with real-time-kept checks. |
 | `harness/summarize.py` | Turns result JSONL into a markdown table. It never includes transcript text. |
 | `harness/rescore.py` | Re-scores saved runs against the current references and scoring code, from the stamped emissions kept in `results/private/`, so a run need not be repeated after a reference is human-verified. |
+| `harness/test_punct_metrics.py` | Spike-local checks of the punctuation metrics and policies (fake model, no audio). Run by hand; not in `make check`. |
 | `tools/refs.py` | Reference word-timing files: draft from a model, export to Audacity, import a human-corrected version, check. |
 | `tools/seed_devhost_corpus.sh` | Builds the dev-host smoke corpus from the research clips. This is not the Phase 1 corpus. |
+| `tools/punct_oracle.py` | Post-hoc full-context punctuation oracle for saved runs (the model once per final segment). |
+| `tools/punct_replay.py` | **Offline replay pre-screen** of the commit policies over saved raw events; also the self-check and the re-drive check of real-time runs. Never a measurement. |
 | `baseline.sh` | The exact runs behind `BASELINE.md`. |
+| `freeze.sh` | The exact commands of the freeze-policy measurement, stage by stage. |
 
 ## Protocol: one method for every engine
 
@@ -127,13 +132,60 @@ or against the budget.
    - on normalised words: did the *words* change?
    - on raw display tokens: did anything the patron saw change? This is where
      a punctuation model that re-cases or re-punctuates earlier words shows up.
+
+   Both exclude the display's last token, so neither sees the newest word
+   re-cased or re-marked. For that, speech rows also carry (all in
+   `harness/metrics.py`):
+   - `prefix_violations`: updates whose segment text, as displayed, does not
+     start with the previous text (D47's revises:false check);
+   - `visible_rewrites`: (update, token) pairs, the last token included, where
+     the old token is not a prefix of the new one; `summarize.py` also gives
+     them per 10 minutes;
+   - `rewrite_age_s`: per word, display-stable time − first appearance
+     (p95, max). It includes the transducer's own growth of a word shown
+     while still growing (freeze-tail's provisional tail: `Conta` →
+     `contact`). The freeze-tail G3 bound is judged on this figure, as it was
+     stated before the runs;
+   - `display_only_age_s`: per word, display-stable time − the time the
+     word itself stopped changing (p95, max): the part of the rewrite age
+     that is casing and punctuation only. Reported beside `rewrite_age_s`,
+     never used for a gate;
+   - `stable_violations`: tokens below a `stable` count declared earlier in
+     the segment that later changed (the sherpa child only);
+   - `sr_lag_s`: **screen-reader lag**, the display-stable lag of the text cut
+     to its declared `stable` prefix, i.e. of D47's append-only live region;
+   - `raw_word_lag_s`: word lag of the transducer's own raw text (the `raw`
+     lines, stamped before punctuation), and `delta95_s` = display-stable p95 −
+     raw word-lag p95 of the same run: the punctuation policy's own cost, with
+     host variance cancelled. Rows without raw lines use their word lag;
+   - `punct_q_ref`: **punctuation quality** of the final display against the
+     reference's own punctuation and casing (`metrics.punct_quality`): tokens
+     are expanded to normalised words and aligned; a pair that ends a token on
+     both sides is scored STOP (`.?!`) / COMMA (`,;:—`) / none (closing quotes
+     stripped, Dr./Mr./Mrs./St./Vs. are none); a pair that starts a token on
+     both sides is scored CAP (first letter upper case; `I` forms and tokens
+     without a letter left out). Precision, recall and F1 with TP/FP/FN for
+     each, plus `mark_ratio` (hyp marks / ref marks over boundary pairs),
+     `case_accuracy` and `token_agreement`. Long runs repeat the reference per
+     loop. With machine-drafted references this measures agreement with the
+     drafter's punctuation, not correctness;
+   - `punct_q_oracle` and `punct_q_ceiling` (after `tools/punct_oracle.py` and
+     `rescore.py`): the final display against the same model run once per
+     final segment with full context, on the run's own segmentation, and that
+     oracle against the reference (the ceiling for `punct_q_ref`). Against the
+     oracle each segment's first word is left out of CAP: the oracle always
+     capitalises it, and a policy that carries casing across segments must
+     not. The oracle runs after the measurement, so its cost is in no row.
 10. **WER** is computed on normalised words: lower-case, numerals spelled out,
     hyphens split, punctuation dropped, and Dr/Mr/Mrs/St expanded. It is
     Levenshtein over the whole item. **Punctuation and casing present** is
     recorded per run. D47 does not count an all-caps, unpunctuated stream as
     meeting the budget.
 11. **False words**: every word displayed on a `nonspeech` item. The rate is
-    given per 10 minutes.
+    given per 10 minutes. Non-speech rows also carry `revisions_display`,
+    `prefix_violations` and `visible_rewrites` and get the same policy flags
+    as speech rows (`UNDECLARED_REVISIONS`, `PREFIX_VIOLATION`,
+    `FROZEN_CONFLICT`, `PUNCT_MISMATCH`).
 12. **Long-run mode** (`--long-hours H`) loops the listed items in **one**
     engine process with endpoint detection on, then reports word lag,
     display-stable lag, RSS and CPU per `--window-s` window, and also
@@ -199,7 +251,9 @@ Everything is pinned in `manifest.tsv`. The engine names below are what
 
 | `--engines` name | Model | Licence | Role | Policy |
 |---|---|---|---|---|
-| `zipformer-en-int8+punct` | sherpa-onnx streaming Zipformer-en 2023-06-26 (int8 encoder and joiner, fp32 decoder) + online punctuation/casing en 2024-08-06 (int8) | Apache-2.0 per model cards; not reviewed (punctuation training data not reviewed) | shortlist | Greedy transducer. The punctuation model rewrites the whole open segment on every change (`--punct-mode every`) or only at endpoints (`endpoint`), so this configuration **revises shown text** and declares `revises: true`. Its time is inside the engine process, so it is inside the lag. |
+| `zipformer-en-int8+punct` | sherpa-onnx streaming Zipformer-en 2023-06-26 (int8 encoder and joiner, fp32 decoder) + online punctuation/casing en 2024-08-06 (int8) | Apache-2.0 per model cards; not reviewed (punctuation training data not reviewed) | shortlist | Greedy transducer. The punctuation model runs under the commit policy given by `--punct-mode`/`--punct-opts` (default `every`: the whole open segment re-punctuated on every change, which **revises shown text**; see "Punctuation modes"). Its time is inside the engine process, so it is inside the lag. |
+| `zipformer-en-int8+punct-fa-m1l8`, `-fa-m0l12`, `-fa-m1l12`, `-fa-m1l12h096`, `-ft-m0l12`, `-fp-k2`, `-fp-k3` | the same, each with a FIXED policy: `freeze-append` M=1 L=8 / M=0 L=12 / M=1 L=12 (H=0.8) / M=1 L=12 H=0.96, `freeze-tail` M=0 L=12 H=0.8, `freeze-prov` K=2 / K=3 (Tcap=0.7, whole segment) | as above | freeze-policy candidates | As above. They refuse `--punct-mode`/`--punct-opts`; use `zipformer-en-int8+punct` with those flags for any other setting. |
+| `zipformer-en-int8+punct-phase1`, `-phase1-fast` | the same, FIXED `freeze-append` M=1 L=8 H=0.8 `SEGCAP=1` / M=0 L=8 H=0.8 `SEGCAP=1` | as above | D47 Phase 1 primary / fallback (adopted 2026-12-11) | As above. They refuse `--punct-mode`/`--punct-opts`. |
 | `nemotron-en-560` | Nemotron Speech Streaming EN 0.6B, 560 ms, int8 (2026-04-25 export) | NVIDIA Open Model License | shortlist (likely N305-only) | Greedy transducer; built-in punctuation and casing. |
 | `nemotron-3.5-160` | Nemotron 3.5 ASR Streaming 0.6B, 160 ms, int8 | OpenMDW-1.1 | shortlist; failed criterion 2 on the dev host [M] | Greedy transducer. |
 | `nemotron-3.5-560` | same, 560 ms export | OpenMDW-1.1 | shortlist (licence fallback; `fetch.sh --all`) | Greedy transducer. |
@@ -242,12 +296,87 @@ The stdout lines are:
   order of first appearance.
 - `{"ev":"stats","engine_compute_s":…, …}`, once, after EOF.
 
+The sherpa child adds spike diagnostics (not D47's contract):
+
+- `ready` also carries `punct_mode` and `punct_params`;
+- every `text` line carries `"stable": N`, the number of leading display
+  tokens the policy promises never to change (the feed for D47's
+  append-only screen-reader region). It is checked: see `STABLE_VIOLATION`;
+- after the text line(s) of each raw change and of each segment end,
+  `{"ev":"raw","seg":N,"a":S,"raw":"…","end":B,"p_ms":X}`: the transducer's own
+  text, the audio seconds fed when it changed, and the punctuation time spent
+  in that step. The harness keeps them in the transcript (`raw`, and `ext` for
+  the stable counts) and stamps each at arrival − `p_ms`, the moment the raw
+  text was available;
+- `stats` adds `n_punct`, `punct_s`, `punct_ms_max`, `punct_in_words_mean`,
+  `punct_in_words_max` and the policy's own counters `frozen_conflict`,
+  `prefix_violation` (self-checked, revises:false modes), `case_override`,
+  `deferred_mark`, `punct_mismatch` and `stall_fired`.
+
 This is the spike's protocol, not D47's engine-child contract (`t`,
 `revises`, `a0`/`a1`, `conf`). The mapping is: `seg` + `text` correspond to one
 D47 segment update; `revises` is declared once, in `ready`. Nothing here emits
 a confidence, so whether any candidate's confidence separates bad text from
 good is **not measured** by this harness. The low-confidence state D47 relies
 on needs that measurement before Phase 1 can say anything about it.
+
+### Punctuation modes
+
+`--punct-mode` (with `--punct-opts K=V,…`) chooses how the sherpa child drives
+the punctuation/casing model. The code is `engines/punct_policy.py`; a policy is
+a pure function of the raw text events, their audio-sample positions, the
+end reasons (below) and the model's output (no wall clock), and the model runs
+at `--punct-threads 1`, so `tools/punct_replay.py verify` can re-drive a
+real-time run and must reproduce its text exactly.
+
+**What `revises` means.** D47's contract: a child that declares
+`revises:false` promises that every update of a segment is a string-prefix
+extension of the segment's previous text **as displayed**, casing and
+punctuation included. Growth of the newest word (`AM` → `AMERICAN`) and a mark
+appended to it (`word` → `word,`) keep that promise; re-casing or
+re-punctuating anything already shown, the newest word included, breaks it. A
+mode declares `false` only if it guarantees the promise by construction; a mode
+that freezes most tokens but may still change the last one declares `true`,
+and its `stable` count says which prefix is final. The harness checks both
+ways: `UNDECLARED_REVISIONS` (the older count, which ignores the last token)
+and `PREFIX_VIOLATION` (D47's exact check).
+
+| Mode | `revises` | Parameters (default) | Behaviour |
+|---|---|---|---|
+| `every` | true | – | The baseline control: the whole open segment through the model on every raw change. `stable` = 0 until the segment ends. |
+| `endpoint` | true | – | Raw (ALL CAPS) text while the segment is open, punctuated once at its end. Not a freeze policy. |
+| `freeze-append` | **false** | M (0), L (8), H (0.8 s), MAXNEW (8) | Append-only. A word is shown once the next raw word starts; its mark is decided M words later (M=1: appended to it when the following word is shown, so ". The" arrives in one update). Model input = the last L committed words (across segments) + at most MAXNEW+1+M new words, so ≤ L+MAXNEW+2 whatever the segment length. Stall: H audio-seconds without a raw change shows the tail word too, its mark left pending. A frozen word whose raw word later changes (a stalled partial word) keeps its token and counts a `frozen_conflict`; nothing is corrected. Segment end: every pending mark decided, no synthetic full stop. `stable` = words whose mark is decided. |
+| `freeze-tail` | true | M (0), L (12), H (0.8 s), MAXNEW (8) | `freeze-append` plus the uncommitted tail word shown provisionally (cased, no mark, partial words included). With M=0 only the display's last token can change. With M=1 the pending mark lands on the second-to-last token (an append, but the revision count sees it). |
+| `freeze-prov` | true | K (2), Tcap (0.7 s), Wn (`whole`) | The model's current output for the whole open segment (or the Wn words before the first unfrozen one plus the rest) shown provisionally; word i freezes once K calls saw it as non-tail, or Tcap audio-seconds after it first became non-tail. Model input grows with the segment (up to rule 3's 20 s). `stable` = frozen words. |
+
+The casing rule for a committed word (all freeze modes): capitalise after a
+committed `.?!` (or at stream start); otherwise, if the model's token for the
+previous word ends a sentence (or the previous word is not in this call), and
+the model capitalised this word, lower-case it (`case_override`; `I` forms are
+kept); otherwise keep the model's casing. So "word The" (stop not shown, capital
+shown) never appears, across segments too. When the model returns a different
+token count from its input, tokens are matched to words by body and an
+unmatched word is shown in lower case without a mark (`punct_mismatch`).
+
+**Opt-in casing variants (added after the decision rule was applied; off
+unless given, so no pre-registered configuration changes):** `SEGCAP=1`
+capitalises a segment's first word when the previous segment ended at a
+*silence* endpoint, as rule (a) does after a stop (no synthetic stop is
+added); `CAPSLC=1` lower-cases a model token whose body is 3 or more letters,
+all upper case (`O'CLOCK`), before the rule, keeping `I` forms (it also
+lower-cases real acronyms). Any freeze mode takes them, e.g.
+`--punct-opts M=1,L=8,H=0.8,SEGCAP=1,CAPSLC=1`.
+
+**End reasons.** The child's end `raw` line and final `text` line carry
+`reason`: `silence` (endpoint rule 1 or 2), `forced` (rule 3, the 20 s
+segment-length limit, which often falls mid-sentence and sometimes mid-word)
+or `eof`; sherpa-onnx does not say which rule fired, so
+`punct_policy.end_reason` calls an end forced when the segment ran at least
+rule3 − 0.5 s and the raw text last changed less than rule2 s before it. The
+harness keeps them in the transcript (`end_reasons`) and counts them in the
+row. A client should start a new line only after a silence endpoint.
+`punct_replay.py` re-drives with the recorded reasons, and infers them from
+the raw positions for runs that predate them.
 
 ## References: the ruler, and who checked it
 
@@ -284,7 +413,8 @@ PY=$ASR_SPIKE_CACHE/venv/bin/python
 $PY -I tools/refs.py draft  reel1.wav --out reel1.ref.json          # Parakeet-TDT 0.6B v3 draft
 $PY -I tools/refs.py labels reel1.ref.json --out reel1.labels.txt   # Audacity label track
 #  Audacity: import reel1.wav, then File > Import > Labels; listen through ALL of it;
-#  fix words; drag each label's END to where the word audibly ends; Export Labels.
+#  fix words, and their punctuation and casing; drag each label's END to where
+#  the word audibly ends; Export Labels.
 $PY -I tools/refs.py import reel1.labels.txt reel1.wav --draft reel1.ref.json --out reel1.ref.json --verified-by "Full Name"
 $PY -I tools/refs.py check  reel1.ref.json reel1.wav
 ```
@@ -344,8 +474,8 @@ ffmpeg -i in -ac 1 -ar 16000 -sample_fmt s16 out.wav
 
 **The Phase 1 corpus** (BLOCKERS B9), which does not exist yet:
 
-- licensed film-like dialogue over music and effects, with human transcripts
-  and human-verified word end times;
+- licensed film-like dialogue over music and effects, with human transcripts,
+  human-verified word end times, and human-verified punctuation and casing;
 - a non-speech reel, with each part as its own item and a `category` that names
   it:
   - score
@@ -422,8 +552,22 @@ What the harness measures toward each criterion:
    ```sh
    PY=$ASR_SPIKE_CACHE/venv/bin/python
    $PY -I harness/run.py --corpus /path/outside/repo/phase1.json --threads 1,2,4 \
-     --engines zipformer-en-int8+punct,nemotron-en-560,nemotron-3.5-160,nemotron-3.5-560,whisper-tiny.en-vad,whisper-base.en-vad
+     --engines zipformer-en-int8+punct-phase1,zipformer-en-int8+punct-phase1-fast,zipformer-en-int8+punct,nemotron-en-560,nemotron-3.5-160,nemotron-3.5-560,whisper-tiny.en-vad,whisper-base.en-vad
    ```
+   The Zipformer runs with the punctuation freeze policy the owner adopted
+   on 2026-12-11 (D47 budget section): `zipformer-en-int8+punct-phase1`
+   (`freeze-append` M=1 L=8 H=0.8 s, `SEGCAP=1`) is the primary, and
+   `zipformer-en-int8+punct-phase1-fast` (M=0, otherwise the same) is the
+   fallback, the faster configuration (the owner's term), run beside it;
+   which one Phase 1 carries forward is decided on the N100 results (the
+   owner did not state a trigger). Both presets fix
+   their policy, so `--punct-mode`/`--punct-opts` are refused with them.
+   Plain `zipformer-en-int8+punct` (`every`) is kept as the control the
+   freeze gates compare with (WER, rewrites); it is not a Phase 1 candidate.
+   Punctuation quality is re-judged here against the human-verified
+   punctuation and casing, and reported against the full-context ceiling of
+   the same audio: run `tools/punct_oracle.py` on the result files, then
+   `rescore.py` (step 8), so each row gets its oracle and ceiling legs.
 6. **Under load.** Start the appliance with WebRTC clients at the D11 cap
    (100, the largest profile cap and the worst case) and WebSocket fan-out.
    That load generator does not exist yet: it is Phase 1 work, or run real
@@ -438,6 +582,8 @@ What the harness measures toward each criterion:
    $PY -I harness/run.py --corpus /path/outside/repo/phase1.json --engines E --threads N \
      --items <speech ids> --long-hours 3 --appliance-log media.log
    ```
+   For the Zipformer, E is `zipformer-en-int8+punct-phase1` (or
+   `zipformer-en-int8+punct-phase1-fast` if that is the one carried forward).
 8. **Summarise:**
    ```sh
    $PY -I harness/summarize.py results/results-*.jsonl --title "Phase 1 - N100" > results/summary.md
@@ -453,6 +599,76 @@ Do not pin the engine with `--cpus` on the N100. The point is to see it share
 4 cores with media. The dev-host baseline pins only because that host is
 shared with other work.
 
+## Freeze policies: procedure
+
+D47 required a punctuation commit (freeze) policy before Zipformer+punct
+could be judged; the owner adopted `freeze-append` on 2026-12-11 (the presets
+below). `freeze.sh` holds the exact commands; run one stage at a time.
+
+1. **Checks:** `harness/test_punct_metrics.py`; `tools/punct_replay.py
+   validate` (replaying `every` must reproduce the baseline: clips 0.63 /
+   1.59 s and continuous 0.63 / 3.14 s, max 18.5 s, within ±0.02 s, and
+   exactly 34 and 369 display revisions); `tools/punct_replay.py selfcheck`
+   (each mode over a saved clip: frozen tokens never change, freeze-append
+   is append-only, freeze-tail M=0 changes only its last token).
+2. **Pre-screen (offline replay, not a measurement):** `tools/punct_replay.py
+   grid` re-drives the policies over the baseline's saved raw events
+   (no-punctuation clip runs 20261211T165429; the 10-minute `every` run
+   20261211T172054 with its own punctuation call re-timed and subtracted),
+   with the real model at 1 thread on one core, and ranks the freeze-append
+   configurations. Every replay figure is labelled
+   `[M, dev host, OFFLINE REPLAY, unverified refs]`.
+3. **Real time** (`--cpus 2-5`, 2 threads): the clip runs C0–C7 and the
+   10-minute continuous runs L1–L3 (optional L4). The continuous `every`
+   control is the baseline run 20261211T172054, read-only, re-scored with an
+   oracle into `results/freeze/rt-control/`.
+4. **Post:** `tools/punct_oracle.py`, `tools/punct_replay.py verify` (each
+   policy re-driven from its run's own raw events must reproduce the child's
+   text sequence exactly; continuous p95 within ±0.15 s of the replay), then
+   `rescore.py` and `summarize.py` (the "Freeze policies" table).
+
+The decision rule (gates G0 integrity, G1 latency on Δ95, G2 punctuation
+quality against the reference ceiling and the oracle, G3 family constraints;
+families taken in the order freeze-append, freeze-tail, freeze-prov) was fixed
+before the real-time runs and is recorded with the D47 work; it selects on the
+dev host only and is never evidence for the N100 budget.
+
+The rule's clause "differences under 0.05 F1 count as ties" has two readings
+for G2, and the outcome depends on which one is meant, so both are reported
+(on 2026-12-11 the owner resolved the question for Phase 1 by adopting
+`freeze-append`, accepting its reduced punctuation, D47 budget section; the
+clause's general reading is still unfixed): **strict** (every G2 leg at or above its bar)
+and **tie** (a leg short of its bar by less than 0.05 F1 passes; the mark
+ratio band is unchanged). `punct_replay.py grid` ranks under both, and
+`punct_replay.py gates` (run by `freeze.sh post`) judges the real-time
+continuous rows under both and appends the table and each reading's 7.6/7.7
+outcome to `summary.md`. G2 does not depend on host speed: it is a function
+of the transducer's raw text and segmentation, which were byte-identical
+across the dev host's continuous runs. On another CPU it changes only if the
+transducer's raw text does.
+
+`./freeze.sh posthoc` holds runs made after the rule was applied, into
+`results/freeze/rt-posthoc/` (labelled `posthoc`): the continuous real-time
+run of freeze-append M=1 L=8 H=0.8 (C1), which the tie reading would select
+but the procedure never ran continuously.
+
+`./freeze.sh adopted` and `./freeze.sh adopted-post` hold the confirmation
+run made after the owner adopted `freeze-append` for Phase 1 (2026-12-11,
+"adopt freeze append"): the presets `zipformer-en-int8+punct-phase1`
+(M=1 L=8 H=0.8, `SEGCAP=1`, primary) and `zipformer-en-int8+punct-phase1-fast`
+(M=0 L=8 H=0.8, `SEGCAP=1`, fallback), clips and then the continuous run,
+one process at a time, into `results/freeze/rt-adopted/`. `ADOPTED_ENGINES`
+(`phase1` or `phase1-fast`) and `ADOPTED_PARTS` (`clips` or `long`) re-run one
+row; move a flagged row's `results-*.jsonl` aside first. `adopted-post` runs
+the oracle, `verify`, `rescore` and the summary with gates into
+`results/freeze/rt-adopted/summary.md`, against the existing
+`rt-control/rescored.jsonl`, which it only reads (run `post` first).
+
+`tools/punct_replay.py config MODE OPTS [MODE OPTS …]` (`-` for no options)
+replays any configuration offline, under the same labels as the pre-screen;
+the post-hoc `SEGCAP`/`CAPSLC` replay in `BASELINE.md` was made with it. The
+results are in `BASELINE.md`, "Punctuation freeze policy (2026-12-11)".
+
 ## Results
 
 `--out` defaults to `results/`, which is git-ignored.
@@ -460,7 +676,8 @@ shared with other work.
 | File | Content |
 |---|---|
 | `results/results-<time>.jsonl` | One row per run: metrics, host facts (CPU model, AVX2/AVX-VNNI/AVX-512, kernel, `pip freeze` of the venv when the run started, sherpa_onnx version), sha256 of every model file and engine binary loaded (`model_sha256`), sha256 of the harness and engine sources (`code_sha256`), the exact engine command, flags, and per-word lags in ms. No transcript text. |
-| `results/private/<run>.transcript.json` | Every stamped emission and the final display text. Keep it local. |
+| `results/private/<run>.transcript.json` | Every stamped emission and the final display text; for the sherpa child also `ext` (stamp, segment, final, stable) and `raw` (stamp − punctuation time, segment, audio s, raw text, end). Keep it local. |
+| `results/private/<run>.oracle.json` | `tools/punct_oracle.py` output: the full-context oracle tokens (transcript text), next to the transcript or in its `--out-dir`; `rescore.py --oracle-dir DIR` (repeatable) reads the latter. Keep it local. |
 | `results/private/<run>.stderr` | The engine's stderr. |
 | `results/private/media-<run>.json` | The media-load result. |
 
@@ -477,7 +694,16 @@ Flags a row can carry:
   CPUs, so the row cannot show contention between them
 - `APPLIANCE_FRAMES_DROPPED`, `APPLIANCE_ENCODER_STOPPED`
 - `UNDECLARED_REVISIONS`: the child declared `revises: false` and rewrote
-  shown text
+  shown text before its last token
+- `PREFIX_VIOLATION`: the child declared `revises: false` and an update was not
+  a prefix extension of the segment's previous text as displayed (D47's check;
+  catches the last token too)
+- `STABLE_VIOLATION`: a token below a declared `stable` count changed
+- `FROZEN_CONFLICT`: the policy froze a word whose raw word later changed
+  (kept as shown, counted in `engine_stats.frozen_conflict`)
+- `PUNCT_MISMATCH`: the punctuation model returned a different token count
+  from its input at least once
+- `NOT_RESCORED` (rescore only): the transcript was missing
 - `MODEL_NOT_IN_FETCH_LIST`: a sherpa model file `fetch.sh` never recorded
 - `GPU_BUILD_IN_VENV`: the venv holds a CUDA build (`+cuda`, `onnxruntime-gpu`
   or `nvidia-*` packages), so the binary measured is not the CPU one even though

@@ -14,12 +14,24 @@ casing/punctuation shown with it stopped changing) and only for rows that
 produced punctuation and mixed case; a row without them is not eligible.
 Budget marks are INDICATIVE ONLY unless the row ran on target hardware
 against human-verified references.
+
+One row per (engine, threads, media load, mode, punctuation mode, punctuation
+parameters). When any row ran a punctuation policy, a second table "freeze
+policies" shows the commit-policy figures (README.md "Metrics"): display-stable
+lag, raw word lag and delta95, per-window p95 range, rewrites, rewrite age,
+screen-reader (stable-prefix) lag, STOP/COMMA/CAP F1 with counts against the
+reference, against the full-context oracle and the oracle's own ceiling, mark
+ratio, and the punctuation model's cost.
 """
 import argparse
 import json
 import math
+import os
 import sys
 from collections import OrderedDict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import metrics  # noqa: E402
 
 BUDGET = {"p50": 1.5, "p95": 2.5, "cpu": 2.0, "rtf": 0.5, "false10": 1.0}
 
@@ -48,12 +60,16 @@ def main():
     groups = OrderedDict()
     for r in rows:
         ml = "2x opusenc" if r.get("media_load") else "none"
-        mode = f"long {r['audio_s'] / 60:.0f} min, 1 process" if r.get("loops", 1) > 1 else "clips"
+        mode = f"long {r['audio_s'] / 60:.1f} min, 1 process" if r.get("loops", 1) > 1 else "clips"
         ep = r.get("endpoint_rules_s")
         if ep and ep != [2.4, 1.2, 20.0]:
             mode += f", endpoint rules {ep[0]}/{ep[1]}/{ep[2]} s"
         if r.get("punct_mode") not in (None, "every"):
-            mode += f", punct at {r['punct_mode']}"
+            mode += f", punct {r['punct_mode']}"
+            if r.get("punct_params"):
+                mode += " " + ",".join(f"{k}={v}" for k, v in sorted(r["punct_params"].items()))
+        if "posthoc" in (r.get("label") or ""):
+            mode += ", POST-HOC run"
         groups.setdefault((r["engine"], r["threads"], ml, mode), []).append(r)
 
     unverified = any("REFERENCE_NOT_HUMAN_VERIFIED" in r["flags"] for r in rows)
@@ -130,6 +146,7 @@ def main():
             "core-s / audio-s = engine process CPU (all threads, user+sys) from ready to process exit, per second of "
             "audio fed; it INCLUDES onnxruntime/ggml worker threads spinning while they wait for work (sherpa-onnx 2.0.4 "
             "exposes no spin control), so it grows with the thread count even where the work does not."]
+    out += freeze_table(groups)
     if cats:
         out += ["", "False words by non-speech category (lyrics = songs with lyrics, reported apart from criterion 5's count):", "",
                 "| engine | thr | media | mode | kind | category | items | audio s | words shown | per 10 min |", "|" + "---|" * 10]
@@ -153,6 +170,73 @@ def main():
                    f"{', '.join(r['flags']) or '-'} |")
     out += ["", "</details>", ""]
     print("\n".join(out))
+
+
+def _q(q, k):
+    if not q or q[k]["f1"] is None:
+        return "-"
+    return f"{q[k]['f1']:.2f} ({q[k]['tp']}/{q[k]['fp']}/{q[k]['fn']})"
+
+
+def freeze_table(groups):
+    """Commit-policy figures for every group whose rows ran the punctuation model."""
+    pg = [(k, [r for r in rs if r["kind"] == "speech"]) for k, rs in groups.items()
+          if any(r.get("punct_mode") for r in rs)]
+    pg = [(k, sp) for k, sp in pg if sp]
+    if not pg:
+        return []
+    out = ["", "### Freeze policies", "",
+           "| engine | thr | mode | display-stable p50 / p95 / max | raw word lag p95 | Δ95 | per-window display p95 | "
+           "rev display | visible rewrites (/10 min) | rewrite age p95 / max | display-only age p95 / max | screen-reader lag p95 | "
+           "STOP F1 ref (tp/fp/fn) | COMMA F1 ref | CAP F1 ref | ceiling STOP / COMMA / CAP | "
+           "vs oracle STOP / COMMA / CAP | mark ratio (vs ref / vs oracle) | calls/s | input words mean / max | punct core-s/s | "
+           "prefix / stable violations | frozen conflicts | revises |", "|" + "---|" * 24]
+    for (eng, thr, _ml, mode), sp in pg:
+        dl = [x / 1000 for r in sp for x in r.get("display_stable_lags_ms", [])]
+        rl = [x / 1000 for r in sp for x in (r.get("raw_word_lags_ms") or r.get("word_lags_ms", []))]
+        sr = [x / 1000 for r in sp for x in (r.get("sr_lags_ms") or [])]
+        ages = [x / 1000 for r in sp for x in (r.get("rewrite_ages_ms") or [])]
+        n_age = sum(r.get("rewrite_age_words") or 0 for r in sp)
+        ages_all = ages + [0.0] * max(0, n_age - len(ages))
+        dages = [x / 1000 for r in sp for x in (r.get("display_only_ages_ms") or [])]
+        dages_all = dages + [0.0] * max(0, n_age - len(dages))
+        donly = f"{f(pct(dages_all, .95))} / {f(max(dages_all))}" if dages_all and all("display_only_ages_ms" in r for r in sp) else "-"
+        d95, r95 = pct(dl, .95), pct(rl, .95)
+        win = [w["dlag"]["p95"] for r in sp for w in (r.get("windows") or []) if w.get("dlag", {}).get("n")]
+        audio = sum(r["audio_s"] for r in sp)
+        fed = sum(r["audio_s"] + r["tail_s"] for r in sp)
+        es = [r.get("engine_stats") or {} for r in sp]
+        npc = sum(e.get("n_punct") or 0 for e in es)
+        nin = sum((e.get("punct_in_words_mean") or 0) * (e.get("n_punct") or 0) for e in es)
+        qr = metrics.merge_quality([r.get("punct_q_ref") for r in sp])
+        qo = metrics.merge_quality([r.get("punct_q_oracle") for r in sp])
+        qc = metrics.merge_quality([r.get("punct_q_ceiling") for r in sp])
+        vis = sum(r.get("visible_rewrites") or 0 for r in sp)
+        sv = [r.get("stable_violations") for r in sp]
+        out.append(
+            f"| {eng} | {thr} | {mode} | {f(pct(dl, .5))} / {f(d95)} / {f(max(dl) if dl else None)} | {f(r95)} | "
+            f"{f(d95 - r95 if d95 is not None and r95 is not None else None)} | "
+            f"{(f(min(win)) + '–' + f(max(win))) if win else '-'} | {sum(r.get('revisions_display') or 0 for r in sp)} | "
+            f"{vis} ({f(vis / audio * 600 if audio else None, 1)}) | {f(pct(ages_all, .95))} / {f(max(ages_all) if ages_all else None)} | {donly} | "
+            f"{f(pct(sr, .95)) if sr else '-'} | {_q(qr, 'stop')} | {_q(qr, 'comma')} | {_q(qr, 'cap')} | "
+            f"{_q(qc, 'stop')} / {_q(qc, 'comma')} / {_q(qc, 'cap')} | {_q(qo, 'stop')} / {_q(qo, 'comma')} / {_q(qo, 'cap')} | "
+            f"{f(qr['mark_ratio'] if qr else None)} / {f(qo['mark_ratio'] if qo else None)} | "
+            f"{f(npc / audio if audio else None)} | "
+            f"{(f(nin / npc if npc else None, 1) + ' / ' + str(max(e.get('punct_in_words_max') or 0 for e in es))) if any(e.get('punct_in_words_max') for e in es) else '-'} | "
+            f"{f(sum(e.get('punct_s') or 0 for e in es) / fed if fed else None, 4)} | "
+            f"{sum(r.get('prefix_violations') or 0 for r in sp)} / {'-' if all(x is None for x in sv) else sum(x or 0 for x in sv)} | "
+            f"{sum(e.get('frozen_conflict') or 0 for e in es)} | {sorted({str(r.get('declared_revises')) for r in sp})} |")
+    out += ["", "Δ95 = display-stable p95 − raw word-lag p95 of the same rows (the transducer's own text, stamped before "
+            "punctuation), so host variance cancels; the raw lag of rows without raw events is their word lag. Visible "
+            "rewrites count (update, token) pairs, the last token INCLUDED, where the old token is not a prefix of the new "
+            "one; 'rev display' excludes the last token. Rewrite age = display-stable time − first appearance, per word "
+            "(includes a growing tail word's own growth; freeze-tail's G3 is judged on it). Display-only age = display-stable "
+            "time − the time the word itself stopped changing, per word (casing and punctuation only; not a gate). "
+            "Screen-reader lag = display-stable lag of the text cut to the engine's declared stable prefix. F1 counts are "
+            "(tp/fp/fn) over aligned words; 'ref' = against the reference's own punctuation and casing, 'oracle' = the same "
+            "model run once per final segment with full context (tools/punct_oracle.py, post-hoc), 'ceiling' = that oracle "
+            "against the reference. Long rows' references are repeated per loop."]
+    return out
 
 
 if __name__ == "__main__":

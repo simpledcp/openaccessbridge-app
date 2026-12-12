@@ -192,7 +192,17 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   not evidence for or against D47's budget. It found that the primary
   candidate's punctuation model rewrites text already shown (display-stable
   p95 3.14 s in continuous running, over the proposed 2.5 s), so a punctuation
-  freeze policy is needed before Phase 1 can judge it.
+  freeze policy was needed before Phase 1 could judge it. Freeze policies were
+  then measured on the same host (2026-12-11, `spikes/asr/BASELINE.md`): the
+  append-only `freeze-append` brings that p95 to 1.25–1.43 s with nothing
+  rewritten [M, dev host, unverified refs]. **The freeze policy is selected:**
+  on 2026-12-11 the owner adopted `freeze-append` for the Phase 1 N100 run,
+  accepting its reduced punctuation — harness presets
+  `zipformer-en-int8+punct-phase1` (M=1 L=8 H=0.8 s, primary) and
+  `zipformer-en-int8+punct-phase1-fast` (M=0 L=8 H=0.8 s, fallback), both
+  capitalising a segment's first word after a silence endpoint. Its
+  punctuation quality is re-judged in Phase 1 on the licensed corpus, against
+  human-verified punctuation and casing (D47 budget section).
 - **Needed — target hardware:** an Intel N100 mini-PC, idle except for the
   appliance, to run each shortlisted model beside 2× opusenc at 10 ms (D25),
   Pion SRTP fan-out to 100 clients (the D11 cap of Low-Cost Replacement, the
@@ -212,7 +222,8 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   and status before and after every run, and encoder-path delay.
 - **Needed — a licensed test corpus:** film-like dialogue over music and effects,
   licensed for this use (never show content: §9.4), with human transcripts AND
-  human-verified word end times. The research used ASR output as its timing
+  human-verified word end times AND human-verified punctuation and casing (on
+  which Phase 1 re-judges the adopted punctuation freeze policy). The research used ASR output as its timing
   reference, and the choice of reference halved or doubled the answer, so a
   word-lag figure without a human reference means nothing. Also a non-speech
   reel (score, songs with lyrics marked, effects, crowd), a foreign-language
@@ -265,8 +276,13 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   missing from the harness: a spin-free CPU figure (sherpa-onnx 2.0.4 exposes
   no spin control), a C engine child, the Pion and WebSocket load generators,
   and any confidence output; criterion 3 remains a proxy. Phase 1 also needs
-  two things that do not exist yet: the punctuation freeze policy and a named
-  music/audio-event gate.
+  a named music/audio-event gate, which does not exist yet. The punctuation
+  freeze policy is built, measured on the dev host and selected (the two
+  presets above; dev-host confirmation run: `spikes/asr/freeze.sh adopted`).
+  The reference workflow does not yet verify punctuation and casing:
+  `tools/refs.py` neither asks the person to check them nor counts them
+  (`count_edits` compares lower-cased words, so a casing fix counts as no
+  edit and a punctuation fix only as a changed word). That is Phase 1 work.
 - **Clears:** D47's six Phase 1 go criteria, the engine choice, the hardware SKU
   (D47 OPEN item (c)), and whether the proposed word-lag budget (p50 ≤ 1.5 s,
   p95 ≤ 2.5 s) is reachable at all.

@@ -347,9 +347,13 @@ writer, and that the build number is stamped.
   baseline (`spikes/asr/BASELINE.md`) is dev-host only, against unverified
   machine-drafted references: it is not evidence for or against the budget,
   but it found that the primary candidate's punctuation model rewrites shown
-  text, so a freeze policy is needed first. The Phase 1 spike needs an N100, a
-  licensed corpus with human word timings, and legal review (BLOCKERS B9). No
-  latency or accuracy figure for it has been measured on target hardware.
+  text, so a freeze policy was needed first. Freeze policies were measured on
+  the same host on 2026-12-11 (`spikes/asr/BASELINE.md`): the append-only one
+  stops the rewrites, and the owner adopted it for Phase 1 the same day,
+  accepting its reduced punctuation, which Phase 1 re-judges on the licensed
+  corpus (D47 budget section). The Phase 1 spike needs an N100, a licensed
+  corpus with human word timings, and legal review (BLOCKERS B9). No latency
+  or accuracy figure for it has been measured on target hardware.
 
 ## What is NOT done (hardware/external-gated — see BLOCKERS.md)
 

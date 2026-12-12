@@ -33,6 +33,24 @@ Definitions (README.md "Metrics" is the prose version):
   raw display tokens (did anything the patron saw change, e.g. a punctuation
   model re-casing or re-punctuating earlier words?).
 
+* PREFIX VIOLATION (D47's revises:false contract): an update whose segment
+  text, as displayed, does not start with the segment's previous text.
+  VISIBLE REWRITE: an (update, position) pair, the tail INCLUDED, where the old
+  display token is not a prefix of the new one (re-casing, a mark removed or
+  replaced, a word changed or removed). Growth ("AM" -> "AMERICAN", "word" ->
+  "word,") is neither. The revision counts above exclude the tail token, so
+  they cannot see a re-cased or re-marked newest word; these two can.
+
+* REWRITE AGE of a word: display-stable time - first appearance (how long the
+  word was on screen before its token stopped changing; growth included).
+
+* STABLE VIOLATION: a display token below a "stable" count the engine declared
+  earlier in the same segment that later changes (stable_violations()).
+
+* Punctuation quality (punct_quality()): STOP / COMMA / CAP precision, recall
+  and F1 of a hypothesis token sequence against reference tokens, over the
+  words the alignment pairs (definitions at the function).
+
 * Percentiles are nearest-rank: p(q) = sorted[ceil(q*n) - 1].
 """
 import math
@@ -151,6 +169,8 @@ class Timeline:
         self.seg = {}            # id -> dict(text, words, toks, since, first)
         self.rev_words = 0
         self.rev_display = 0
+        self.prefix_violations = 0
+        self.visible_rewrites = 0
         self.updates = 0
 
     def apply(self, t, seg, text):
@@ -160,6 +180,8 @@ class Timeline:
             self.seg[seg] = {"text": "", "words": [], "toks": [], "since": [], "first": [], "tsince": [], "dsince": []}
         st = self.seg[seg]
         self.updates += 1
+        if not text.startswith(st["text"]):
+            self.prefix_violations += 1
         is_last = self.order[-1] == seg
         nt = raw_tokens(text)
         nw, owner = [], []  # normalisation is token-local, so each word knows its display token
@@ -172,6 +194,8 @@ class Timeline:
             settled = max(0, len(old) - 1) if is_last else len(old)
             changed = sum(1 for k in range(settled) if k >= len(new) or new[k] != old[k])
             setattr(self, attr, getattr(self, attr) + changed)
+        old = st["toks"]
+        self.visible_rewrites += sum(1 for k in range(len(old)) if k >= len(nt) or not nt[k].startswith(old[k]))
         since, first, tsince = [], [], []
         for k, tok in enumerate(nt):
             tsince.append(st["tsince"][k] if k < len(st["toks"]) and st["toks"][k] == tok else t)
@@ -213,6 +237,11 @@ def score_speech(events, ref_words, ref_ends):
         lag_at.append(ref_ends[r])
     disp = tl.display()
     return {
+        "prefix_violations": tl.prefix_violations, "visible_rewrites": tl.visible_rewrites,
+        "rewrite_ages": [d - f for d, f in zip(dsince, first)],
+        # display-only part: display-stable time minus when the WORD stopped changing (a growing tail
+        # word, AM -> AMERICAN, is the transducer's own growth and is left out)
+        "display_only_ages": [d - s for d, s in zip(dsince, since)],
         "ref_words": len(ref_words), "hyp_words": len(hyp),
         "sub": S, "del": D, "ins": I,
         "wer": (S + D + I) / len(ref_words) if ref_words else None,
@@ -229,4 +258,155 @@ def score_nonspeech(events):
     for t, seg, _final, text in events:
         tl.apply(t, seg, text)
     return {"false_words": len(tl.words), "updates": tl.updates, "display": tl.display(),
-            "revisions_words": tl.rev_words, "revisions_display": tl.rev_display}
+            "revisions_words": tl.rev_words, "revisions_display": tl.rev_display,
+            "prefix_violations": tl.prefix_violations, "visible_rewrites": tl.visible_rewrites}
+
+
+# ---------------------------------------------------------------- policy checks
+
+def stable_violations(ext, texts):
+    """ext: [(t, seg, final, stable)] parallel to texts [(t, seg, final, text)].
+    Counts (update, position) pairs where a token below a stable count declared
+    EARLIER in the same segment differs from what it was when declared."""
+    held = {}  # seg -> frozen token list (longest declared prefix)
+    bad = 0
+    for (_t, seg, _f, stable), (_t2, seg2, _f2, text) in zip(ext, texts):
+        nt = raw_tokens(text.strip())
+        fr = held.get(seg, [])
+        bad += sum(1 for p in range(len(fr)) if p >= len(nt) or nt[p] != fr[p])
+        if stable is not None and stable > len(fr):
+            held[seg] = fr + nt[len(fr):stable]
+    return bad
+
+
+def stable_events(ext, texts):
+    """The screen-reader feed: each update's text cut to its first `stable`
+    tokens (the whole text when an engine declares no stable count)."""
+    out = []
+    for (_t, _s, _f, stable), (t, seg, final, text) in zip(ext, texts):
+        toks = raw_tokens(text.strip())
+        out.append((t, seg, final, " ".join(toks if stable is None else toks[:stable])))
+    return out
+
+
+# ---------------------------------------------------------------- punctuation quality
+
+_CLOSE = "\"”’)]"
+_I = {"i", "i'm", "i'll", "i've", "i'd"}
+_ABBR_TOK = re.compile(r"^(dr|mr|mrs|st|vs)\.$", re.I)
+
+
+def boundary_class(tok):
+    """STOP (. ? !), COMMA (, ; : —) or NONE for the mark after a token,
+    closing quotes/brackets stripped first; Dr./Mr./Mrs./St./Vs. are NONE."""
+    if _ABBR_TOK.match(tok):
+        return "NONE"
+    t = tok.rstrip(_CLOSE)
+    if t[-1:] and t[-1] in ".?!":
+        return "STOP"
+    if t[-1:] and t[-1] in ",;:—":
+        return "COMMA"
+    return "NONE"
+
+
+def _cap(tok):
+    """True/False = first letter upper/lower; None = excluded from CAP scoring."""
+    nw = norm_words(tok)
+    if not any(ch.isalpha() for ch in tok) or (len(nw) == 1 and nw[0] in _I):
+        return None
+    return next(ch for ch in tok if ch.isalpha()).isupper()
+
+
+def _expand(tokens):
+    w, own, first, last = [], [], [], []
+    for i, tok in enumerate(tokens):
+        nw = norm_words(tok)
+        for k, x in enumerate(nw):
+            w.append(x)
+            own.append(i)
+            first.append(k == 0)
+            last.append(k == len(nw) - 1)
+    return w, own, first, last
+
+
+def _prf(tp, fp, fn):
+    return {"tp": tp, "fp": fp, "fn": fn,
+            "p": tp / (tp + fp) if tp + fp else None,
+            "r": tp / (tp + fn) if tp + fn else None,
+            "f1": None if tp + fp + fn == 0 else 2 * tp / (2 * tp + fp + fn)}
+
+
+def punct_quality(hyp_tokens, ref_tokens, ref_cap_skip=None):
+    """STOP / COMMA / CAP agreement of hyp_tokens with ref_tokens (display
+    tokens, e.g. text.split()). Tokens are expanded to normalised words
+    (norm_words) and aligned (align); a pair whose words are the LAST of their
+    token on both sides is a boundary pair, scored for STOP and COMMA
+    (boundary_class); a pair whose words are the FIRST of their token on both
+    sides is a CAP pair (first letter upper case), except "I"-forms and tokens
+    without a letter. Per class: TP both X, FP hyp X only, FN ref X only (a
+    STOP/COMMA swap is an FN of one class and an FP of the other). F1 =
+    2TP/(2TP+FP+FN): 0.0 when TP=0 and FP+FN>0, None when nothing to score.
+    mark_ratio = hyp marks / ref marks over boundary pairs; case_accuracy =
+    share of CAP pairs whose case agrees; token_agreement = share of first-word
+    pairs whose whole token strings are identical. ref_cap_skip: reference
+    token indices left out of CAP scoring (used against the oracle, whose
+    segment-first word is capitalised because the model saw no earlier
+    segment)."""
+    hw, hown, hfirst, hlast = _expand(hyp_tokens)
+    rw, rown, rfirst, rlast = _expand(ref_tokens)
+    _S, _D, _I2, pairs = align(rw, hw)
+    c = {k: [0, 0, 0] for k in ("STOP", "COMMA", "CAP")}
+    hm = rm = nb = 0
+    cap_pairs = cap_same = tok_pairs = tok_same = 0
+    for r, h in pairs:
+        rt, ht = ref_tokens[rown[r]], hyp_tokens[hown[h]]
+        if rlast[r] and hlast[h]:
+            nb += 1
+            rc, hc = boundary_class(rt), boundary_class(ht)
+            hm += hc != "NONE"
+            rm += rc != "NONE"
+            for k in ("STOP", "COMMA"):
+                if hc == k and rc == k:
+                    c[k][0] += 1
+                elif hc == k:
+                    c[k][1] += 1
+                elif rc == k:
+                    c[k][2] += 1
+        if rfirst[r] and hfirst[h]:
+            tok_pairs += 1
+            tok_same += rt == ht
+            rcap, hcap = _cap(rt), _cap(ht)
+            if rcap is None or hcap is None or (ref_cap_skip and rown[r] in ref_cap_skip):
+                continue
+            cap_pairs += 1
+            cap_same += rcap == hcap
+            if hcap and rcap:
+                c["CAP"][0] += 1
+            elif hcap:
+                c["CAP"][1] += 1
+            elif rcap:
+                c["CAP"][2] += 1
+    out = {k.lower(): _prf(*v) for k, v in c.items()}
+    out.update({"boundary_pairs": nb, "hyp_marks": hm, "ref_marks": rm,
+                "mark_ratio": hm / rm if rm else None,
+                "cap_pairs": cap_pairs, "case_accuracy": cap_same / cap_pairs if cap_pairs else None,
+                "token_pairs": tok_pairs, "token_agreement": tok_same / tok_pairs if tok_pairs else None})
+    return out
+
+
+def merge_quality(qs):
+    """Pool punct_quality results (sums the counts, recomputes the ratios)."""
+    qs = [q for q in qs if q]
+    if not qs:
+        return None
+    out = {}
+    for k in ("stop", "comma", "cap"):
+        out[k] = _prf(*(sum(q[k][x] for q in qs) for x in ("tp", "fp", "fn")))
+    for k in ("boundary_pairs", "hyp_marks", "ref_marks", "cap_pairs", "token_pairs"):
+        out[k] = sum(q[k] for q in qs)
+    cs = sum((q["case_accuracy"] or 0) * q["cap_pairs"] for q in qs)
+    ts = sum((q["token_agreement"] or 0) * q["token_pairs"] for q in qs)
+    out["mark_ratio"] = out["hyp_marks"] / out["ref_marks"] if out["ref_marks"] else None
+    out["case_accuracy"] = cs / out["cap_pairs"] if out["cap_pairs"] else None
+    out["token_agreement"] = ts / out["token_pairs"] if out["token_pairs"] else None
+    return out
