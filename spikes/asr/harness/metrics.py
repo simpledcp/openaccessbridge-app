@@ -106,6 +106,15 @@ def align(ref, hyp):
     return S, D, I, pairs
 
 
+def align_ops(ref, hyp):
+    """The same alignment as align() (same costs, same tie-breaking, so the same
+    path), returning every pair on it: (S, D, I, ops) with ops = [(op, r, h)],
+    op "=" equal, "s" substitution, "d" deletion (h None), "i" insertion (r None)."""
+    ops = []
+    S, D, I, _pairs, _ = _align(ref, hyp, False, ops)
+    return S, D, I, ops
+
+
 def align_prefix(ref, hyp):
     """Align ALL of ref against a PREFIX of hyp: hypothesis words after the
     chosen end are free (not insertions) and are left for the next piece.
@@ -114,7 +123,7 @@ def align_prefix(ref, hyp):
     return _align(ref, hyp, True)
 
 
-def _align(ref, hyp, hyp_end_free):
+def _align(ref, hyp, hyp_end_free, ops=None):
     n, m = len(ref), len(hyp)
     # cost matrix as rows of ints; fine for clips of a few thousand words
     prev = list(range(m + 1))
@@ -146,6 +155,8 @@ def _align(ref, hyp, hyp_end_free):
     pairs = []
     while i > 0 or j > 0:
         op = back[i][j]
+        if ops is not None:
+            ops.append(("=sdi"[op], i - 1 if op != 3 else None, j - 1 if op != 2 else None))
         if op == 0:
             pairs.append((i - 1, j - 1)); i -= 1; j -= 1
         elif op == 1:
@@ -155,6 +166,8 @@ def _align(ref, hyp, hyp_end_free):
         else:
             I += 1; j -= 1
     pairs.reverse()
+    if ops is not None:
+        ops.reverse()
     return S, D, I, pairs, end
 
 

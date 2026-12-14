@@ -1658,8 +1658,9 @@ this record uses throughout.
   WER was 7–15% on clean read speech and 12% in continuous running [M, dev host,
   unverified refs], and film dialogue over music has not been measured. The
   final wording is **open** and is settled by the Phase 4 usability session.
-- **Losses disclosed, not fixed, in v1:** sung lyrics (the music gate that stops
-  hallucination also removes real lyrics), foreign-language dialogue (every
+- **Losses disclosed, not fixed, in v1:** sung lyrics (singing is not
+  dialogue: the gate may hold it back, or the engine may garble it; Phase 1
+  reports which), foreign-language dialogue (every
   candidate is English-only and will render it as confident English nonsense;
   DCMP 604's `[speaking <Language>]` needs language identification nobody has, so
   that rule is dropped), speaker attribution (a line spoken before a cut appears
@@ -1725,8 +1726,11 @@ this record uses throughout.
   | Authored captions failed, transcript substituting | "Closed captions are unavailable right now. An automatic transcript is shown instead." | the authored-caption failure, **still critical** |
 
   The idle copy describes only the system *(departs from the report, which had
-  "Listening — no speech right now")*: the music gate removes speech under
-  music, and speech the model fails to decode produces no text, so the
+  "Listening — no speech right now")*: the gate can hold back speech it fails
+  to detect *(corrected 2026-12-13: an earlier draft said "the music gate
+  removes speech under music", which describes the gate this record rules out —
+  see "The gate holds back words only when nobody is speaking")*, and speech
+  the model fails to decode produces no text, so the
   appliance cannot know that nobody is talking and must never tell a deaf
   patron so.
 
@@ -1969,10 +1973,82 @@ code.
   content judgement the appliance has no business making. Hallucination is
   handled upstream by gating (music/audio-event gating stays in v1, because the
   non-speech evidence for transducers is synthetic), and is measured by Phase 1
-  criterion 5. Invented words, including invented profanity, are covered by
+  criterion 5. *(2026-12-13: on real score, effects and crowd recordings the
+  ungated primary wrote 1 word in 645 s [M, dev host]. That is still not film
+  audio, and whether v1 keeps a gate is now the owner's call, not yet made:
+  see the gate's status below.)* Invented words, including invented profanity, are covered by
   "Will contain errors" — disclosed, not hidden. Verbatim versus a profanity
   filter is a content decision for the owner: OPEN item (f), default verbatim.
   A Whisper mode, if one is ever added, needs its own decision on this.
+- **The gate holds back words only when nobody is speaking** *(added
+  2026-12-13, owner-agreed)*. Film score runs under most dialogue, so music
+  being present is never, by itself, a reason to drop words; a gate that went
+  quiet on music would blank much of a film, silently. The gate's job is
+  narrower: hold back words the engine writes while no speech is detected
+  (score alone, effects, crowd).
+  - **It decides what is shown, not what the engine hears.** The engine keeps
+    decoding all the audio; cutting audio out of its input corrupts its state
+    (skip-to-live, above).
+  - **When in doubt, show.** A held-back line a deaf patron needed costs more
+    than a stray false word, which "Will contain errors" already discloses. If
+    the gate has not decided by its deadline, the words are shown. Where the
+    threshold sits between criterion 5 (false words) and words held back during
+    speech is measured, not guessed.
+  - **Its delay and CPU count.** The time the gate waits before deciding is
+    inside the word-lag budget (criterion 1), and its compute is inside
+    criterion 2.
+  - **Its cost is reported as plainly as its benefit.** Beside criterion 5's
+    false words on non-speech, Phase 1 reports the reference words the gate
+    held back during speech, overall and for dialogue over music at each music
+    level, and criterion 4's accuracy is reported the same way, gate on.
+  - **Songs with lyrics are a separate question.** Singing can look like speech
+    to a detector; whatever the gate does with lyrics is reported in its own
+    column (criterion 5) and disclosed (losses, above).
+  - **Status (2026-12-13): built in the spike and measured on the dev host;
+    the owner has not accepted any gate.** After the D=1 run the owner asked
+    for one change, a 1.6 s deadline, and for it to be committed ("try the
+    1.6 s fix, then commit"); that is not a decision to adopt a gate. The
+    gate runs inside the spike's engine child (`spikes/asr/engines/event_gate.py`,
+    `gate_scorer.py`; presets `zipformer-en-int8+punct-phase1+gate-vad`,
+    `+gate-zsat`, `+gate-cedt`, `+gate-vad-zsat`). A word is held only when
+    every detector has finished with it and none heard speech; an undecided
+    word is shown at its deadline; with the gate off the child's output is
+    unchanged. It was measured against a decision rule written before the
+    data (proposed by engineering, `spikes/asr/README.md` "Music gate:
+    procedure") on `corpus-gate`: 645 s of real score, effects and crowd, 170 s
+    of songs, and 15 **synthetic** mixes of three clean speech clips over three
+    real instrumental beds at clean to 0 dB — not film audio, not a real HI
+    capture (B3), and not the dialogue-weighted mix a cinema HI feed is; every
+    reference a machine draft (`spikes/asr/BASELINE.md`, "Music gate"). [M, dev
+    host, unverified refs]:
+    - **Outcome (b): the ungated transducer already meets criterion 5 on this
+      material, so the gate's benefit is unmeasured here** — by one word's
+      margin: 1 false word in 645 s (0.93 per 10 minutes); a second would
+      fail. Score alone is 2.00 per 10 minutes (1 word in 300 s); the pass
+      rests on 345 s of effects and crowd with no words.
+    - **The configuration a gate would use:** `+gate-vad` (Silero v6.2) with
+      SV=0.5, PRE=0.6, **POST=0.3**, **D=1.6**, now the preset's default, so
+      the preset is the measured configuration. Measured first at D=1: it
+      lost 0 of 1240 reference words at every music level, added 0.00 s to
+      display-stable p95 (0.83 / 1.35 s, identical to ungated), and cost
+      0.025 core-s per audio-second inside the engine process (0.66 → 0.68);
+      `revises:false` held with 0 prefix violations. It held nothing on
+      non-speech: the one false word was a segment's last word, closed by the
+      endpoint 1.63 s after its token, after its 1 s deadline, so it was
+      shown. It held 10 of 181 sung words.
+    - **D=1.6 is post hoc** (chosen after the D=1 run, for that one word).
+      Re-measured in real time with the preset as it now is, no --gate-opts
+      override: the word was held, so 0 words showed on 645 s of non-speech
+      (0.93 → 0.00 per 10 minutes; G2 stays unmeasured under the rule,
+      since the ungated control already met criterion 5); still 0 of 1240 reference words lost, 0.00 s added
+      display-stable p95, 0.0255 core-s per audio-second; 14 of 181 sung words
+      held; replay `verify` 31 of 31. Its one demonstrated benefit is the
+      word that motivated it. POST=0.3 is post hoc too: in offline replay
+      POST=0 held 1 of 141 and 3 of 107 reference words at 0 dB (split A and
+      B), and POST=0.3 was selected on part of the same corpus.
+    - **Open, for the owner:** whether Phase 1 carries a gate at all. The
+      reason to keep one — score at film levels, effects under dialogue, full
+      songs — is material this corpus lacks.
 - **Cue ids: one per segment, and the previous segment is hidden explicitly**
   *(departs from the report, §12.4, which had "one id per roll-up line" and
   described the logging wrongly)*. The server does not know where the client
@@ -2073,7 +2149,7 @@ not effort. Field validation waits on B3.
 | Phase | Work | Gate |
 |---|---|---|
 | 0 — this record (~2 days) | D47 | The three sign-offs at the top. Item 1 and the defaults signed 2026-12-11; items 2 and 3 open. |
-| 1 — measurement spike (2–3 weeks) | The harness in `spikes/asr/` (built; dev-host baseline in `spikes/asr/BASELINE.md`, re-run after its review's fixes: CPU counted to process exit and reported on speech items only, references bound to their audio by sha256 and refused when invalid even with `--allow-unverified-refs`, lyrics reported apart from criterion 5, and the appliance's `FramesDropped` read from the media log with `--appliance-log` — implemented, but not yet exercised, because no appliance ran under the baseline. Still missing: a spin-free CPU figure, because sherpa-onnx 2.0.4 exposes no spin control, and the cost of a C engine child, because the spike's sherpa child is Python). Idle N100 (check `avx_vnni` and memory configuration); load of 2× opusenc at 10 ms (D25), Pion SRTP fan-out to **100 clients** (the D11 cap of Low-Cost Replacement, the worst case), and WebSocket fan-out — the Pion and WebSocket load generators **do not exist yet** and are Phase 1 work. Media and asr share cores, unpinned, as they would on the appliance. Shortlist above. Corpus: licensed film-like dialogue over music with human references, human-verified word timings, and human-verified punctuation and casing; a non-speech reel; a foreign-language clip; an analog-input and level set. **Deliverables before the go decision:** the punctuation freeze policy — delivered 2026-12-11: `freeze-append`, presets `zipformer-en-int8+punct-phase1` (M=1 L=8 H=0.8 s, primary) and `zipformer-en-int8+punct-phase1-fast` (M=0, fallback), both `SEGCAP=1`, with punctuation quality re-judged on the licensed corpus (budget section) — and a named music/audio-event gate whose CPU and lag are counted inside criteria 1 and 2, which does not exist yet. | **Go only if all six hold for at least one model:** (1) word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s, display-stable for any configuration that rewrites shown text, with the count of reference words the engine never matched reported beside it; (2) ASR steady-state CPU ≤ 2.0 core-seconds per audio-second AND RTF ≤ 0.5 at its thread count, on speech, counted to process exit, gate included, with no lag drift over a 3 h run; (3) the HI path stays within D10 with zero added frame drops; (4) word accuracy on the licensed corpus with human references, gate on, reported next to 98–99%, meets the threshold set beforehand; (5) false words on the non-speech reel ≤ 1 per 10 minutes after the gate (songs with lyrics reported separately); (6) model licence cleared for commercial redistribution by someone qualified to review it. **What Phase 1 can actually measure for 1, 3 and 5:** (1) word lag to engine output, plus the hop from a stand-in WebSocket sender to a phone on the same Wi-Fi measured separately, judged on the sum and labelled as a sum — the true end-to-end figure is re-measured at the Phase 3 gate; (3) a proxy, labelled as one: the media process's `FramesDropped` (`internal/audio/encode/stream.go:75-77`) and status before and after every run, plus encoder-path delay — D10 is glass-to-ear and needs the §11.4 loopback rig, which waits on B3; (5) requires the gate above to exist first. Also measured, not a go criterion: whether per-segment confidence separates bad text from good (states section). No-go options: an N305 SKU, accept a Whisper-class ~2–3 s budget, or stop. |
+| 1 — measurement spike (2–3 weeks) | The harness in `spikes/asr/` (built; dev-host baseline in `spikes/asr/BASELINE.md`, re-run after its review's fixes: CPU counted to process exit and reported on speech items only, references bound to their audio by sha256 and refused when invalid even with `--allow-unverified-refs`, lyrics reported apart from criterion 5, and the appliance's `FramesDropped` read from the media log with `--appliance-log` — implemented, but not yet exercised, because no appliance ran under the baseline. Still missing: a spin-free CPU figure, because sherpa-onnx 2.0.4 exposes no spin control, and the cost of a C engine child, because the spike's sherpa child is Python). Idle N100 (check `avx_vnni` and memory configuration); load of 2× opusenc at 10 ms (D25), Pion SRTP fan-out to **100 clients** (the D11 cap of Low-Cost Replacement, the worst case), and WebSocket fan-out — the Pion and WebSocket load generators **do not exist yet** and are Phase 1 work. Media and asr share cores, unpinned, as they would on the appliance. Shortlist above. Corpus: licensed film-like dialogue over music with human references, human-verified word timings, and human-verified punctuation and casing; a non-speech reel; a foreign-language clip; an analog-input and level set. **Deliverables before the go decision:** the punctuation freeze policy — delivered 2026-12-11: `freeze-append`, presets `zipformer-en-int8+punct-phase1` (M=1 L=8 H=0.8 s, primary) and `zipformer-en-int8+punct-phase1-fast` (M=0, fallback), both `SEGCAP=1`, with punctuation quality re-judged on the licensed corpus (budget section) — and a named music/audio-event gate that holds words back only when no speech is detected (music alone never drops words), whose CPU and lag are counted inside criteria 1 and 2 — built 2026-12-13 inside the spike's engine child and measured on the dev host against synthetic mixes (`spikes/asr/BASELINE.md`, "Music gate"): outcome (b), the ungated transducer already meets criterion 5 there by one word's margin, so the gate's benefit is unmeasured; the configuration a gate would use is `+gate-vad` SV=0.5 POST=0.3 (0 reference words held, 0.025 core-s per audio-second) [M, dev host, unverified refs]; whether Phase 1 keeps a gate is the owner's call, not yet made (gate status, stream policy section). | **Go only if all six hold for at least one model:** (1) word lag p50 ≤ 1.5 s, p95 ≤ 2.5 s, display-stable for any configuration that rewrites shown text, with the count of reference words the engine never matched reported beside it; (2) ASR steady-state CPU ≤ 2.0 core-seconds per audio-second AND RTF ≤ 0.5 at its thread count, on speech, counted to process exit, gate included, with no lag drift over a 3 h run; (3) the HI path stays within D10 with zero added frame drops; (4) word accuracy on the licensed corpus with human references, gate on, reported next to 98–99%, meets the threshold set beforehand — reported overall and separately for dialogue over music at each music level, with the reference words the gate held back during speech counted beside it; (5) false words on the non-speech reel ≤ 1 per 10 minutes after the gate (songs with lyrics reported separately); (6) model licence cleared for commercial redistribution by someone qualified to review it. **What Phase 1 can actually measure for 1, 3 and 5:** (1) word lag to engine output, plus the hop from a stand-in WebSocket sender to a phone on the same Wi-Fi measured separately, judged on the sum and labelled as a sum — the true end-to-end figure is re-measured at the Phase 3 gate; (3) a proxy, labelled as one: the media process's `FramesDropped` (`internal/audio/encode/stream.go:75-77`) and status before and after every run, plus encoder-path delay — D10 is glass-to-ear and needs the §11.4 loopback rig, which waits on B3; (5) is judged after the gate if Phase 1 keeps one, and on the ungated transducer if not; the gate exists in the spike, but on the dev-host corpus its benefit was unmeasured, because the ungated transducer already wrote only 1 word in 645 s of real non-speech [M, dev host]. Also measured, not a go criterion: whether per-segment confidence separates bad text from good (states section). No-go options: an N305 SKU, accept a Whisper-class ~2–3 s budget, or stop. |
 | 2 — integration with a fake engine (3–5 weeks; can overlap 1) | Tap, `pcm-tap.sock`, asr supervisor and uid, resampler, pure-Go fake engine, hub ownership and `source`/`lag_ms`/end-reason fields, arbiter, readiness and warnings, formatter, systemd unit and compose service, invariants. | CI green with the new invariants; fake-engine path lag ≤ 100 ms [E target]. |
 | 3 — real engine (2–3 weeks) | Pinned prebuilt sherpa-onnx/onnxruntime for amd64 and arm64, engine child, multi-arch Docker and CI stage, signed model-bundle kind with streaming verifier. | Offline build reproduces; sha-verified model loads; end-to-end lag on recorded speech within ±20% of Phase 1 [E]. |
 | 4 — patron UX and staff tools (1.5–2 weeks) | Grade, hint and states; client-side layout; append-only screen-reader region; scrollback; staff acknowledgement. | Deaf and hard-of-hearing usability session; screen-reader and braille check; test at maximum A+; labelling review against §5.4 and D40. |
@@ -2112,10 +2188,19 @@ trust than it has earned.
   plus the research's clip scored against another ASR's output. Differences of
   a few words out of 248 are noise. It cannot rank the candidates on film
   dialogue over music.
-- **Non-speech evidence for transducers is synthetic** (tones, near-silence).
-  No transducer wrote a word on the four synthetic clips; no real score, song,
-  effects bed or crowd has been through any transducer, and no gate exists to
-  test.
+- **Non-speech evidence for transducers is thin, and none of it is film
+  audio.** No transducer wrote a word on the baseline's four synthetic clips.
+  On 645 s of real score, effects and crowd recordings (2026-12-13), the
+  primary wrote 1 word, gated or not: 0.93 per 10 minutes, under criterion 5
+  by one word, and 2.00 on score alone [M, dev host]. Three real songs drew
+  181 words. No film score at film levels, no effects bed under dialogue and
+  no real HI mix has been through any transducer.
+- **The gate is built, but its benefit is unmeasured.** On the dev-host
+  corpus it held no word on speech and none on non-speech, because the
+  ungated transducer left it almost nothing to hold; its measured cost (0
+  reference words held, 0.025 core-s per audio-second) belongs to POST=0.3
+  only, chosen on part of the same synthetic-mix corpus [M, dev host,
+  unverified refs]. Whether Phase 1 keeps it is the owner's call.
 - **Append-only holds for greedy decoding of words in the saved runs**, not as
   a property guaranteed by any engine's documentation — and not for the
   punctuation model's casing and punctuation, which it rewrites.

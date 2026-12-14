@@ -29,6 +29,8 @@ or against the budget.
 | `requirements.txt` | Pinned Python packages for the venv. |
 | `engines/sherpa_engine.py` | Engine child for sherpa-onnx online transducers, plus the in-line punctuation/casing model driven by a commit policy. |
 | `engines/punct_policy.py` | The punctuation commit policies (`--punct-mode`), pure: no clock, no I/O. Imported by the engine child and by the replay tools, so both run identical code. |
+| `engines/event_gate.py` | The gate core (D47 "the gate holds back words only when nobody is speaking"), pure: per raw word, shown or held, from speech evidence over the word's token-timestamp span; fail-open deadline; integer sample clock. Imported by the engine child and by `tools/gate_replay.py`. |
+| `engines/gate_scorer.py` | The gate's live evidence (Silero v6.2 VAD bit, AudioSet tagger speech/non-speech scores), computed inside the engine child the way `tools/gate_scores.py` computes it offline; also used by `gate_replay.py verify`. |
 | `engines/whisper_engine.cpp` | Engine child for whisper.cpp with Silero VAD: fixed 2 s chunks, VAD-gated, append-only. |
 | `harness/run.py` | The harness. It paces audio in real time into an engine child, stamps every emission, and measures CPU and RSS. |
 | `harness/metrics.py` | Normalisation, WER, word lag and revision counting. Pure functions. |
@@ -36,12 +38,18 @@ or against the budget.
 | `harness/summarize.py` | Turns result JSONL into a markdown table. It never includes transcript text. |
 | `harness/rescore.py` | Re-scores saved runs against the current references and scoring code, from the stamped emissions kept in `results/private/`, so a run need not be repeated after a reference is human-verified. |
 | `harness/test_punct_metrics.py` | Spike-local checks of the punctuation metrics and policies (fake model, no audio). Run by hand; not in `make check`. |
+| `harness/test_gate.py` | Spike-local checks of the gate core (order, fail-open deadline, finality, speech-conditioned rule, no hold of an open tail word, every preset and grid row able to hold, append-only into the punctuation policy), the held-word alignment and its time attribution, the gate-CPU basis, the pre-screen split, `tslag`, and the agreement of the live and offline evidence paths. Run by hand and by `gate.sh checks`. |
 | `tools/refs.py` | Reference word-timing files: draft from a model, export to Audacity, import a human-corrected version, check. |
 | `tools/seed_devhost_corpus.sh` | Builds the dev-host smoke corpus from the research clips. This is not the Phase 1 corpus. |
 | `tools/punct_oracle.py` | Post-hoc full-context punctuation oracle for saved runs (the model once per final segment). |
 | `tools/punct_replay.py` | **Offline replay pre-screen** of the commit policies over saved raw events; also the self-check and the re-drive check of real-time runs. Never a measurement. |
+| `tools/mix_gate_corpus.py` | The gate test corpus's source list (every download pinned by sha256, licence recorded) and its builder: real excerpts, SMR mixes, derived references, `corpus.json`, `LICENCES.md`, and a check through `run.py`'s own loader. |
+| `fetch_gate_corpus.sh` | Downloads (or seeds), verifies and decodes the gate test corpus's sources, then builds it in `$ASR_SPIKE_CACHE/corpus-gate/`. |
+| `tools/gate_scores.py` | **Offline per-window scores** of the gate candidates (audio tagging and VAD models, manifest set `gate`): speech, music and singing evidence per trailing window, cost at 1 thread, a self-check. Never a gate measurement. |
+| `tools/gate_replay.py` | **Offline replay pre-screen** of gate configurations over a real-time control run's saved raw lines and `gate_scores.py` output; also the exact re-drive check of gated real-time runs (`verify`), the gate-off regression check (`regress`), the decision rule on real-time rows (`gates`), the token-timestamp lags (`tslag`) and a self-check. Never a measurement. |
 | `baseline.sh` | The exact runs behind `BASELINE.md`. |
 | `freeze.sh` | The exact commands of the freeze-policy measurement, stage by stage. |
+| `gate.sh` | The exact commands of the gate work, stage by stage: checks, offline scores, the real-time control and regression runs, the replay pre-screen, the real-time gated runs and the post stage (verify, rescore, summary, decision rule). |
 
 ## Protocol: one method for every engine
 
@@ -313,6 +321,36 @@ The sherpa child adds spike diagnostics (not D47's contract):
   `prefix_violation` (self-checked, revises:false modes), `case_override`,
   `deferred_mark`, `punct_mismatch` and `stall_fired`.
 
+With the gate on (`--gate-kind`, README "Music gate"), and only then:
+
+- `ready` also carries `gate_kind` and `gate_params`;
+- a raw line is printed as soon as the raw text changes, before the gate and
+  the policy run (so `p_ms` is 0), and carries `"ts"`: per word, `[t0, t1]`,
+  the absolute audio seconds of its first and last token (sherpa-onnx token
+  timestamps + the segment's `start_time`, 1 ms), or `null` when the token
+  grouping does not reproduce the text. `--raw-ts` alone adds the same `ts`
+  to the ungated child's raw lines and changes nothing else;
+- `{"ev":"graw","seg":N,"a":S,"raw":"…","end":B,"p_ms":X}` after the policy
+  step or segment end that consumed it: the gated text, i.e. the words the
+  policy was driven with (same shape as `raw`);
+- `{"ev":"gate","seg":N,"a":S,"n":K,"dec":"SSH…","first":[…],"at":[…],"rel":[…],"held":[[j,"WORD"],…]}`
+  at every segment end: one decision code per raw word (`engines/event_gate.py`),
+  each word's first-appearance, decision and release sample, and the held words;
+- a segment whose every word was held prints no text and no `graw` end line;
+- `stats` adds `gate_s` (scorer + decisions + token spans, wall time, INCLUDED
+  in `engine_compute_s`, whose `engine_compute_basis` then says so),
+  `gate_cpu_s` (the same work as CPU time on the child's main thread,
+  `time.thread_time`; the scorer runs inline at `--gate-threads 1`, and
+  `gate_cpu_basis` says so; this is the figure the gate's CPU bar reads),
+  `gate_model_s`, `gate_model_cpu_s`, `gate_vad_frames`, `gate_tag_windows`, `gate_span_miss` and
+  the gate's counters (`gate_words`, `gate_held`, `gate_shown_speech`,
+  `gate_shown_no_evidence`, `gate_shown_no_nonspeech`,
+  `gate_fail_open_deadline`, `gate_fail_open_end`, `gate_fail_open_pruned`,
+  `gate_order_violation`, `gate_words_shrank`).
+
+With the gate off and without `--raw-ts`, every line is what the child
+printed before the gate existed (checked: `gate.sh regress`).
+
 This is the spike's protocol, not D47's engine-child contract (`t`,
 `revises`, `a0`/`a1`, `conf`). The mapping is: `seg` + `text` correspond to one
 D47 segment update; `revises` is declared once, in `ready`. Nothing here emits
@@ -498,6 +536,48 @@ The dev-host smoke corpus (`tools/seed_devhost_corpus.sh`) has:
 
 None of it is film audio.
 
+### Gate test corpus
+
+`./fetch_gate_corpus.sh` builds `$ASR_SPIKE_CACHE/corpus-gate/corpus.json`
+(31 items, 1512 s). It is for D47's gate ("the gate holds back words only when
+nobody is speaking"), on the dev host only. It is not the Phase 1 corpus, and
+none of it is film audio. Licences, attributions and every file's sha256 are
+in `corpus-gate/LICENCES.md`.
+
+- **Non-speech, 645 s, real recordings:** 13 items of 45–50 s, each with a
+  category that names it.
+  - music (6, CC BY 4.0, Kevin MacLeod): orchestral strings, orchestral with
+    woodwinds, ambient pad, solo piano, percussive action, tenor-sax lead;
+  - effects (4, public domain or CC0): thunder, helicopter, traffic,
+    fireworks;
+  - crowd (3, CC0 or CC BY 4.0): a large crowd murmur with no distinct
+    speech, and two applause recordings.
+- **Lyrics, 170 s, real recordings:** three songs with English lyrics:
+  Greensleeves and One Cute Leash (ccMixter, CC BY 3.0), and a 1923 Victor
+  recording that is public domain in the US only.
+- **Speech, 697 s, all synthetic mixes:** `gb1_60`, `jfk` and `two_cities`,
+  each at SMR clean, +20, +10, +5 and 0 dB. The categories group them:
+  `speech over music, SMR +10 dB (synthetic mix)`.
+  - SMR is the RMS of the speech over the reference word spans against the
+    RMS of the music over the same spans. It is re-measured from the written
+    file (music = the mix minus the scaled speech) and stored per item as
+    `smr_db_measured`.
+  - Each clip keeps one bed at every level, and the three clips use three
+    different beds: strings, piano and sax lead.
+  - Speech is set to −23 dBFS RMS over its words, so mixes and non-speech
+    items are at comparable levels. A mix is scaled down whole if its peak
+    would pass −1 dBFS.
+  - Each mix has 4 s of music only before the speech and 4 s after it
+    (clean: digital silence). Words shown in those pads are insertions.
+  - The references are corpus-devhost's machine drafts with times shifted by
+    +4 s and bound to the new audio by sha256. They are **not**
+    human-verified.
+
+Rebuilding from the same downloads gives byte-identical audio. A different
+ffmpeg build could decode MP3/Vorbis slightly differently. That would change
+the audio hashes, but the references are rebuilt with the audio, so they
+always match.
+
 ## Phase 1 go criteria (D47)
 
 Go only if **all six** hold for at least one model, on an idle N100 running
@@ -511,7 +591,9 @@ alongside 2× opusenc at 10 ms (D25) plus WebRTC/WebSocket fan-out load:
    drops**.
 4. **Word accuracy** on a licensed, film-like dialogue-over-music corpus with
    human references, reported next to the 98–99% live-caption norms (FCC
-   example 99%, Ofcom NER 98%). **The pass threshold is OPEN. The product
+   example 99%, Ofcom NER 98%). Measured with the gate on, and reported
+   overall and for dialogue over music at each music level, with the
+   reference words the gate held back during speech counted beside it. **The pass threshold is OPEN. The product
    owner must set it BEFORE the run** (D47 OPEN item (e)). A threshold chosen
    after seeing the results is not a threshold.
 5. **False words** on a non-speech reel ≤ 1 per 10 minutes after gating. The
@@ -527,7 +609,7 @@ What the harness measures toward each criterion:
 | 2 | core-s / audio-s (ready to process exit, speech items) and RTF, per thread count; `BACKLOG_AT_EOF`; long-run windows with lag, display-stable lag and RSS drift. | A spin-free figure: core-seconds include idle worker threads spinning. A C child's cost (this child is Python). |
 | 3 | With `--appliance-log`: the appliance's own `FramesDropped` and encoder stops during each run. With `--media-load` (no appliance): whether two stand-in opusenc pipelines kept real time, and `would_drop_blocks`, an emulation of the appliance's drop rule. | Glass-to-ear HI latency (D10 is glass-to-ear; that needs the loopback rig, B3 hardware and the appliance's latency harness). A stand-in pipeline cannot drop a frame itself. |
 | 4 | Normalised WER per item, pooled. | The threshold; the licensed corpus. |
-| 5 | Words shown per 10 minutes on non-speech, excluding lyrics; lyrics in their own column; every category in its own table. | "After gating": no music/event gate exists yet beyond Whisper's VAD, and transducers run ungated. A gate, once chosen, must run inside the engine child so its CPU and lag land in criteria 1 and 2, and criterion 4 must be measured with it on. |
+| 5 | Words shown per 10 minutes on non-speech, excluding lyrics; lyrics in their own column; every category in its own table, beside the engine's own words before the gate and the words the gate held. With a `+gate-*` preset the gate runs inside the engine child (README "Music gate"), so its CPU and delay land in criteria 1 and 2, and speech rows report the reference words it held per music level. | Which gate, if any, Phase 1 uses. On the dev host (2026-12-13, BASELINE.md "Music gate") the rule gave outcome (b): the ungated transducer already met criterion 5 on corpus-gate, 1 word in 645 s, so the gate's benefit is unmeasured; a gate would use `+gate-vad`, whose preset is now the measured SV=0.5, PRE=0.6, POST=0.3, D=1.6 (POST and D chosen post hoc; at D=1.6 it held that one word, the word D=1.6 was chosen for, and showed 0). Keeping one is the owner's call. Film score at film levels, effects under dialogue and a real HI feed: none of them is in corpus-gate. |
 | 6 | The licence of each engine, recorded in every row. | The legal review (B9). |
 
 ## Running Phase 1 on the N100
@@ -669,6 +751,412 @@ replays any configuration offline, under the same labels as the pre-screen;
 the post-hoc `SEGCAP`/`CAPSLC` replay in `BASELINE.md` was made with it. The
 results are in `BASELINE.md`, "Punctuation freeze policy (2026-12-11)".
 
+## Gate candidates: offline scores
+
+D47's gate holds back words only while **no speech** is detected; music being
+present is never by itself a reason (D47, "The gate holds back words only when
+nobody is speaking"). Before a gate is built into the engine child, where its
+delay and CPU land in criteria 1 and 2, `tools/gate_scores.py` scores the
+candidate detectors offline, so a rule can be designed on low speech evidence.
+`gate.sh scores` runs it (default corpus now corpus-gate; the dev-host run in
+`BASELINE.md` used `CORPUS=$ASR_SPIKE_CACHE/corpus-devhost/corpus.json`
+`MODELS=all WINS=0.48,0.64,0.96,1.92`); `./fetch.sh --gate` fetches the candidates
+(manifest set `gate`; licences there, TEN VAD's is not plain Apache-2.0).
+
+- **Audio tagging** (sherpa-onnx `AudioTagging`, 527 AudioSet labels): CED
+  tiny/mini/small and Zipformer small/regular, int8. Each **trailing** window
+  `[t − W, t)` is scored at window ends on the `--hop` grid, so a live gate
+  could have the score at t; the first W seconds of an item have none (a live
+  gate fails open there). Recorded per window: `speech` (the label Speech),
+  `speech_family` (max over Speech and its ontology children), `voice_other`
+  (Shout, Yell, Screaming, Whispering and the other Human-voice siblings that
+  carry dialogue), `music` and `music_family` (the Music subtree),
+  `singing_family`, the top 5 labels and the top 3 outside those families.
+- **VAD** (sherpa-onnx `VadModel`): Silero v4 (k2-fsa export), Silero v6.2,
+  TEN VAD. sherpa-onnx 2.0.4's Python API returns only `is_speech()`, a state
+  machine (first frame above threshold says false; once triggered it holds
+  while prob > threshold − 0.15), not the probability. So each VAD runs as a
+  bank of 19 detectors (thresholds 0.05–0.95), framed as
+  `VoiceActivityDetector` frames audio, and each frame records the bank's bits,
+  `level` (the highest threshold that fired) and the stock detector's decision.
+- **Cost:** process CPU seconds around the model calls per audio second, at
+  `num_threads=1`, the process pinned to one CPU outside 2–5 (default 7). The
+  VAD cost is one stock detector, not the bank. Dev host, not the N100.
+- `summary` adds, for speech items, the reference words whose score stayed
+  under a threshold over every window ending in [word start, word end + D]:
+  an offline preview of what a gate keyed on that score alone could hold back,
+  against machine-drafted references. It is not a gate result.
+
+Every figure is labelled `[M, dev host, OFFLINE, unverified refs]`. The
+results are in `BASELINE.md`, "Gate candidates: offline scores (2026-12-13)".
+
+## Music gate
+
+D47, "The gate holds back words only when nobody is speaking" (owner-agreed
+2026-12-13). Film score runs under most dialogue, so music being present is
+never, by itself, a reason to drop a word. The gate holds back words the
+engine writes only while no speech is detected (score alone, effects,
+crowd). Code: `engines/event_gate.py` (the decisions, pure) and
+`engines/gate_scorer.py` (the detectors), both inside the engine child.
+
+**What it does.** For every raw word the transducer writes, the gate decides
+once whether it is SHOWN or HELD. Shown words go to the punctuation policy
+and the display. A held word never reaches the policy or the screen, and it
+is reported in the transcript's `gate` records so the harness can score it.
+A word still undecided blocks every later word. The text the policy sees
+therefore only grows by appending, in the transducer's order, and
+`freeze-append` keeps `revises:false` (its `prefix_violation` must stay 0).
+
+**What it does not do:**
+
+- It does not cut audio: the engine decodes everything either way.
+- It never holds a word because music is present. Every hold requires low
+  speech evidence. Non-speech evidence (`N`) can only add a further condition
+  for holding.
+- It never changes anything already shown.
+- It does not decide what to do with songs. `SING=1` treats singing as
+  speech, and lyrics are reported in their own column.
+- It emits no confidence.
+
+**Decisions** (each one final; S, N, U, F, E and P are all shown):
+
+| code | when |
+|---|---|
+| S | Some unit of evidence covering the word's window says speech: the VAD detector said speech, or the tagger's speech score reached `ST`. Checked first, at every 10 ms block. |
+| H | Held. The word is closed (a later word exists in its segment, or the segment has ended; until then the transducer may still append tokens to it and its span may grow over audio not yet judged), every detector in the gate's kind is complete for the word (no later unit can cover its window), each has at least one unit covering it, all of those units say no speech, and, when `N` > 0, some tagger unit has non-speech evidence of at least `N`. For `vad+tag`, this means both detectors missed it. An open tail word whose evidence says H waits, its span following its tokens, and is shown at its deadline if nothing closes it first. |
+| N | Shown, no evidence: a detector has no unit covering the word (for example, before a tagger's first window). It abstains. |
+| U | Shown: speech evidence was low, but `N` > 0 and no non-speech evidence reached it. |
+| F | Shown, fail open: still undecided at first appearance + `D`. |
+| E | Shown, fail open: still undecided when its segment ended. |
+| P | Shown, fail open: the window's evidence had already been pruned (30 s kept; not expected). |
+
+**Where a word's evidence window sits.** The transducer writes a word some
+time after it was spoken. The gate therefore does not look at the moment a
+word appears. It looks at the word's own audio, taken from sherpa-onnx's
+token timestamps (`rec.tokens/timestamps/start_time`). The window is
+`[first-token time − PRE, last-token time + POST]`, and a unit covers the word
+when it overlaps that window. An ad-hoc check during the build, on the
+dev-host clips with `greedy_search` and endpointing as run, compared the
+timestamps with the references like this. **These figures are UNRECORDED**:
+no run, tool or BASELINE.md entry kept them, so they are not [M].
+`tools/gate_replay.py tslag` measures them from `--raw-ts` rows, and
+`gate.sh prescreen` runs it on the control first and keeps its output
+(`results/gate/replay/tslag-*`):
+
+- The first token lags the reference word start by p50 0.36–0.40 s, p95
+  0.48–0.64 s.
+- The last token lags the word end by p50 0.16 s.
+- A word first appears 0.19–0.47 s after its first token.
+
+Hence PRE = 0.6 s and POST = 0, the module defaults (`event_gate.DEFAULTS`).
+The `+gate-vad` preset uses POST = 0.3 instead, chosen on corpus-gate's
+split A after its data was seen (below). A word whose tokens cannot be grouped back
+into the text (`gate_span_miss`) is placed at first appearance − 0.39 s. If
+`tslag` on the control disagrees, PRE, POST and the fallback are revisited
+before the pre-screen, and the change is written down here. On corpus-gate
+(2026-12-13) `tslag` gave first token 0.36 / 0.56 s and last token 0.16 /
+0.36 s after the reference (p50 / p95, 1161 equal pairs) and appearance 0.35
+/ 0.47 s after the first token (1228 words); nothing was changed. This
+paragraph sets no numeric test for "disagrees", so that was a judgement.
+
+**How quickly it decides:**
+
+- **A hold waits for the word to close**: for a later word in its segment, or
+  for the segment's end. The tail word of a segment is therefore never held
+  before the endpoint (rule 2: 1.2 s of trailing silence after decoded text,
+  as the recogniser counts it; on corpus-gate's one false word the segment
+  closed 1.63 s after its last token),
+  and a tail word that stays open past `D` is shown (F). This costs benefit
+  on isolated words in music (the forced-hold smoke on jfk, gate-zsat ST=1.0:
+  18 of 22 held, 4 shown at their deadline, against 21 of 22 before the rule
+  [M, dev host, unpaced smoke, not a measurement]); it is the price of never
+  holding a word whose later tokens lie over speech.
+- **Deadline against rule 2.** A one-token word first appears about 0.2–0.5 s
+  after its token, and with nothing after it the endpoint closes it no sooner
+  than 1.2 s after its last token. So at D = 1 s the deadline (appearance +
+  1 s) usually comes before the endpoint, and an isolated word in music is
+  shown (F): that is what happened to corpus-gate's one false word (deadline
+  2.75 s, endpoint 3.03 s). The `+gate-vad` preset therefore has D = 1.6 s
+  (2026-12-13, **post hoc**: chosen after the real-time run, to hold that one
+  word; BASELINE.md "Music gate", "Deadline 1.6 s"). The cost is that a word
+  with low speech evidence that nothing closes waits up to 1.6 s before it
+  is shown. `harness/test_gate.py` `deadline_tests` checks the case: H at
+  D = 1.6, F at D = 1, and F at D = 1.6 when the endpoint comes later still.
+- **A VAD unit** is 36 ms long, so a VAD-only gate can decide a closed word at
+  once.
+- **A tagger hold** waits for the last window that overlaps the word's
+  window. That window ends at least W − HOP after the word's window ends (up
+  to one HOP more on the grid), so a one-token word is held about 0.25–0.57 s
+  after it appears at W 0.96 s, and about 1.1–1.7 s after at W 1.92 s. The
+  W 1.92 preset (`gate-cedt`) therefore has D = 2 s: at D = 1 s the deadline
+  always came first and it could never hold (found in review;
+  `harness/test_gate.py` `reach_tests` checks that every preset and grid row
+  can hold a one-token word at appearance lags 0.19–0.47 s, at every grid
+  phase). D = 2 s lets a low-evidence speech word wait up to 2 s, so its
+  display-stable lag is what G3 and criterion 1 then judge.
+- **A long multi-token word** can pass `D` and be shown.
+- **Words in speech** are normally decided S at first appearance. The
+  release delay, the time between a word's first appearance and its entry
+  into the gated text, is reported per row.
+
+**Flags** (engine child; `run.py` passes them from the presets):
+
+| flag | meaning |
+|---|---|
+| `--gate-kind vad\|tag\|vad+tag` | Turns the gate on; off by default. |
+| `--gate-vad PATH` | Silero v6.2 `.onnx`, for kinds `vad` and `vad+tag`. |
+| `--gate-tagger ced:PATH` or `zipformer:PATH` | The tagger model, plus `--gate-labels CSV`. |
+| `--gate-opts K=V,…` | Parameters (below). |
+| `--gate-threads N` | Tagger threads, default 1. The VAD always runs at 1. |
+| `--raw-ts` | Token spans on the raw lines with the gate off; nothing else changes. |
+
+**Parameters** (`--gate-opts`, grammar `K=V[,K=V…]`; a later key overrides an
+earlier one; unknown keys are refused). The defaults are the module's; each
+preset below sets its own on top of them:
+
+| key | kinds | default | meaning |
+|---|---|---|---|
+| `SV` | vad, vad+tag | 0.5 | VAD detector threshold (min speech/silence 1e-6 s). Must be on `gate_scores.py`'s bank (0.05–0.95 in steps of 0.05) so a replay reads the same bit. |
+| `ST` | tag, vad+tag | 0.2 | Tagger speech threshold. The speech score is max(`speech_family`, `voice_other`), plus `singing_family` when `SING=1`. |
+| `N` | tag, vad+tag | 0 | Non-speech evidence a hold also needs: max over the Music subtree and every label outside the speech, voice, music and singing families. 0 = not needed. |
+| `SING` | tag, vad+tag | 0 | 1 = singing counts as speech. |
+| `PRE`, `POST` | all | 0.6, 0 | The window around the token span (s). |
+| `D` | all | 1.0 | Deadline after first appearance, in audio seconds. |
+| `W`, `HOP` | tag, vad+tag | 0.96, 0.32 | Tagger trailing window and hop (s). |
+
+**Presets** (`run.py`). Each is the D47 Phase 1 primary punctuation preset
+(`freeze-append` M=1 L=8 H=0.8 s, SEGCAP=1) plus a gate. `--gate-opts` on the
+`run.py` command line overrides a preset's parameters, and the row records
+the ones it ran with (`gate_params`).
+
+| preset | kind | detectors | default opts | licences |
+|---|---|---|---|---|
+| `zipformer-en-int8+punct-phase1+gate-vad` | vad | Silero v6.2 | SV=0.5, PRE=0.6, POST=0.3, D=1.6 (the measured configuration; POST and D chosen post hoc on corpus-gate) | MIT |
+| `…+gate-zsat` | tag | Zipformer small AT int8 | ST=0.2, W=0.96, HOP=0.32 | Apache-2.0 (card); AudioSet audio [U] |
+| `…+gate-vad-zsat` | vad+tag | both | SV=0.5, ST=0.2, W=0.96, HOP=0.32 | both |
+| `…+gate-cedt` | tag | CED tiny int8 | ST=0.2, W=1.92, HOP=0.32, D=2 | weights Apache-2.0, export code GPL-3.0 (reach [U]); AudioSet [U] |
+
+Each row records the sha256 of every gate model file, checked against
+`fetch.sh`'s lists (`model_sha256`), and the gate licences (`gate_licence`).
+
+**Per-row figures** (`harness/run.py` `gate_metrics`, recomputed by `rescore.py`):
+
+- **Ungated figures, on every sherpa row:**
+  - `gate_engine_words`: the transducer's own final words, normalised as for
+    WER, before any gate;
+  - `raw_wer`: the WER of those words with nothing held, before punctuation.
+- **Gated rows only:**
+  - `gate_held_words`;
+  - `gate_held_lost_words` and `gate_held_lost_share` (G1's numerator), with
+    `gate_held_ref_words`, `gate_held_sub_words`,
+    `gate_held_ins_speech_words`, `gate_held_ins_pad_words`,
+    `gate_held_ins_words` and `gate_held_reattributed`, defined just below;
+  - `gate_release_delay_s`;
+  - `gate_core_s_per_audio_s` (`gate_cpu_s`, CPU, per audio second fed; the
+    G3 bar's quantity; absent on rows without `gate_cpu_s`) and
+    `gate_wall_s_per_audio_s` (`gate_s`, wall time, beside it; never
+    compared with the bar);
+  - `gate_codes`, `gate_order_violation` and `gate_span_miss`.
+- **Words held during speech (the gate's cost).** Each segment's final raw
+  words are aligned with the reference words by `metrics.align_ops`, on the
+  same Levenshtein path WER uses. Each held word is then attributed by time
+  (`run.py` `held_attribution`): its first-token time comes from the token
+  spans (`raw_ts`), or else its gate record's first appearance − 0.39 s, and
+  the reference word times from the reference.
+  - `gate_held_ref_words` and `gate_held_sub_words`: held words paired with
+    a reference word as equal or as a substitution, whose first token lies
+    within [reference start − 0.5 s, reference end + 1 s].
+  - `gate_held_lost_words` is their sum: the reference words the patron lost
+    to a hold (a substitution is a word they would have seen, wrongly).
+    `gate_held_lost_share` is that count over the reference words; G1 and
+    the tie-break read it.
+  - `gate_held_ins_speech_words`: held words with no time-consistent
+    reference partner whose first token lies inside the reference speech
+    span (first reference start − 0.5 s to last reference end + 1 s), for
+    example a split word. They are reported as cost beside G1.
+  - `gate_held_ins_pad_words`: the same outside that span (for example, a
+    mix's music-only pads): the holds the gate exists for.
+    `gate_held_ins_words` is the sum of the two.
+  - `gate_held_reattributed`: pairs the time check moved. A held equal or
+    substitution partner too far from its reference word becomes an
+    insertion; a held insertion with the same word and a fitting time takes
+    over a reference word whose equal partner did not fit (a music-pad copy
+    of an adjacent spoken word, which the alignment's tie-breaking can pair
+    with the reference word instead of the spoken copy).
+  - The tolerances come from the same unrecorded timestamp check as PRE;
+    `tslag` re-measures it.
+- **WER and false words.** WER is the shown text's WER with the gate on.
+  False words per 10 minutes are the words shown.
+- **summarize.py:**
+  - groups rows by their gate configuration;
+  - "Speech by music level" gives one row per level (clean, +20, +10, +5,
+    0 dB, taken from the SMR in the category) with held reference words
+    beside WER;
+  - non-speech is grouped by category, with the engine's words and the held
+    words beside the words shown, lyrics apart;
+  - "Gate cost and integrity" gives gate core-s per audio-s (CPU), gate wall
+    s per audio-s, release delay, decision counts and violations.
+
+**Replay** (`tools/gate_replay.py`; every figure is labelled OFFLINE REPLAY):
+
+- The replay drives the same `event_gate.py` code from a control run's saved
+  raw lines plus `tools/gate_scores.py` evidence. The self-check confirms the
+  live scorer and `gate_scores.py` produce identical units (tagger sp/ns to
+  1e-4, VAD bits).
+- `gate_scores.py` does not score the child's 2 s of trailing silence. A word
+  whose window reaches into it fails open in replay; these are counted as
+  `tail_words`.
+- `verify` recomputes a gated run's evidence over its audio plus tail with
+  the child's own scorer, then re-drives it. Decisions (code, decision sample
+  and release sample of every word), the gated text sequence and the gate's
+  counters must equal the child's **exactly**. The punctuation policy,
+  re-driven over the child's `graw` lines, must also reproduce its display
+  and stable counts exactly. There is no tolerance: the scorer is
+  deterministic at 1 thread, and the child compares evidence after the same
+  1e-4 rounding the replay uses.
+
+## Music gate: procedure
+
+`gate.sh` holds the exact commands. Run one stage at a time, in order, and
+never run offline work beside a real-time stage. This is enforced: every
+`gate.sh` stage but `summary` holds an exclusive lock
+(`$ASR_SPIKE_CACHE/gate-stage.lock`); `harness/run.py` holds
+`$ASR_SPIKE_CACHE/realtime.lock` for its whole life and refuses to start
+beside another `run.py` or beside `gate_scores.py`, `gate_replay.py` or
+`punct_replay.py` (`--allow-concurrent` overrides it, never for a
+measurement); and `gate_scores.py` and `gate_replay.py` refuse to start
+beside a `run.py`. Every figure is on the dev
+host (i7-5820K, not the N100), against machine-draft references (not
+human-verified), and corpus-gate's speech items are **synthetic** mixes.
+
+1. **`checks`** (offline): `harness/test_gate.py`,
+   `harness/test_punct_metrics.py`, `gate_scores.py selfcheck` and
+   `gate_replay.py selfcheck`.
+2. **`scores`** (offline): Silero v6.2, Zipformer small AT and CED tiny on
+   corpus-gate, with tagging windows 0.96 and 1.92 s and hop 0.32 s.
+3. **`control`** (real time, `--cpus 2-5 --threads 2`):
+   `zipformer-en-int8+punct-phase1`, gate off, `--raw-ts`, on all 31 items,
+   one `run.py` per kind. Private transcripts are kept.
+4. **`regress`** (real time, about 3 min): gate off, with and without
+   `--raw-ts`, on corpus-devhost jfk and gb1_60. The display text, stable
+   counts, raw lines and end reasons must equal the adopted run's
+   (20261211T213438) exactly, which shows gate-off is unchanged.
+5. **`prescreen`** (offline replay): first `gate_replay.py tslag` on the
+   control (the token-timestamp lags behind PRE, POST, the fallback and the
+   attribution tolerances, now recorded), then the fixed 21-configuration
+   grid in `gate_replay.py` (`GRID`), over the control plus the scores. The
+   grid was amended on 2026-12-13 after review, still before any corpus-gate
+   data was seen: the `gate-cedt` rows take the preset's D = 2 s, and the
+   tagger rows' short deadline is D = 0.8 s instead of 0.6 s, because the
+   deadline could otherwise come before a tagger hold was possible. The
+   grid's `gate-vad` rows keep the preset defaults they were fixed with
+   (SV=0.5, PRE=0.6, POST=0, D=1: `gate_replay.py` `GRID_BASE`), although the
+   preset itself has since become SV=0.5, PRE=0.6, POST=0.3, D=1.6.
+6. **`gated`** (real time): at most 3 configurations, passed as
+   `GATED="PRESET[:OPTS];…"`, each on all 31 items.
+7. **`post`**: `verify`, `rescore`, `summarize` and `gate_replay.py gates`,
+   written to `results/gate/summary.md`.
+
+Re-run any real-time row flagged HOST_CONTENDED, PACING_LATE or
+BACKLOG_AT_EOF.
+
+**Split.** corpus-gate has no held-out part. Configurations are therefore
+chosen on split A: the speech clips jfk and two_cities at every level,
+music-strings, music-piano, music-saxlead, fx-thunder, fx-traffic,
+crowd-murmur and lyrics-greensleeves. A speech mix belongs to the split of
+its `speech_clip` (its id is `jfk-smr10` and so on); the pre-screen refuses
+a corpus on which either split lacks speech at some level, and
+`gate_replay.py selfcheck` checks corpus-gate's split (A: 10 speech + 7
+other items, B: 5 + 9). Split B is reported separately: gb1_60 at every
+level, which carries most of the words, plus the other non-speech and lyrics
+items.
+
+Split B is held out from the pre-screen **ranking only, not from the gate's
+design**. The defaults and the grid (ST = 0.2, the tagger windows 0.96 and
+1.92 s, and PRE) were informed by the dev-host offline scores and timestamp
+check on the same three speech clips, gb1_60 included, and corpus-gate's
+clean items are that same audio with 4 s pads. Split B's figures are
+therefore optimistic too, all-item figures more so, and the summary says
+so.
+
+**Choosing at most 3 configurations from the pre-screen** (split A, replay
+figures):
+
+- A configuration passes when it passes the replay versions of G0–G3 below,
+  with G2 passing or unmeasured. The replay's G0 is no order or prefix
+  violation; its G3 uses the replay's added display-stable p95 and the
+  offline scorer cost.
+- Passing configurations are ranked by fewest reference words lost to a
+  hold (G1's numerator, below), then lowest cost.
+- The choices are: (1) the first-ranked; (2) the first-ranked of another
+  kind (`vad`, `tag`, `vad+tag`) than (1); (3) the cheapest passing
+  configuration not already chosen.
+- If none passes, the configuration with the fewest reference words lost to
+  a hold among those passing G0 and G3 is run alone, labelled as having failed the
+  pre-screen, so that the gate's real-time integrity and cost are still
+  measured.
+
+**DECISION RULE** (written 2026-12-13, before any corpus-gate data was seen;
+**proposed by engineering; the owner may change them**). It applies to the
+rescored real-time rows of each gated configuration against the ungated
+control (`gate_replay.py gates`):
+
+- **G0 integrity.** All 31 items are present for the configuration and the
+  control. No row carries HOST_CONTENDED, PACING_LATE, BACKLOG_AT_EOF,
+  ENGINE_EXIT_NONZERO, PREFIX_VIOLATION, UNDECLARED_REVISIONS,
+  STABLE_VIOLATION, GATE_ORDER_VIOLATION, GATE_PREFIX_VIOLATION,
+  MODEL_NOT_IN_FETCH_LIST, GPU_BUILD_IN_VENV or NOT_RESCORED. Every row
+  declares `revises:false`, the child's `prefix_violation` and
+  `gate_order_violation` are 0, and `gate_replay.py verify` passes for every
+  gated run.
+- **G1 safety, the owner's priority.** It counts the reference words lost
+  to a hold (`gate_held_lost_words`: held equal and substitution partners,
+  attributed by time); held insertions inside the speech span are reported
+  beside it.
+  - Clean speech: zero reference words lost.
+  - +20 dB and +10 dB: reference words lost at most 0.5% of that level's
+    reference words, each level separately.
+  - +5 dB: at most 2%.
+  - 0 dB: reported, not gated.
+  - Judged on all items **and** on split B.
+- **G2 benefit.** False words per 10 minutes on non-speech (score, effects
+  and crowd; lyrics apart), gated against ungated.
+  - If the ungated control is already at or under 1 per 10 minutes (it meets
+    criterion 5), G2 is **"unmeasured on this material"**. That does not
+    block, and any reduction is still reported.
+  - Otherwise G2 passes only if the gated figure is lower than the ungated
+    one.
+  - Criterion 5 (gated, at most 1 per 10 minutes) is reported as pass or
+    fail.
+  - Words shown on lyrics, gated and ungated, are reported and not gated.
+- **G3 cost.** Added display-stable p95 on speech (all speech items pooled,
+  gated minus control) must be at most 0.3 s, and gate CPU at most 0.1
+  core-s per audio-s. In real time the CPU is `gate_cpu_s` (CPU time on the
+  child's main thread, `time.thread_time`) per audio-second on speech rows;
+  in the pre-screen it is the offline scorer's process CPU from
+  `gate_scores.py`. Both are CPU time, but they are measured differently, so
+  a result near the bar is reported as near it, not as a clear pass or
+  fail. `gate_s` (wall time, including preemption on the shared CPUs) is
+  reported beside it and never compared with the bar.
+- **Tie-break:** fewest reference words lost to a hold (all levels, 0 dB
+  included), then lowest gate CPU.
+- **Outcomes:**
+  - **(a)** The control is over 1 per 10 minutes, and the first-ranked
+    configuration passing G0–G3 is recommended.
+  - **(b)** The control already meets criterion 5, so G2 is unmeasured. The
+    first-ranked configuration passing G0, G1 and G3 is reported as the
+    configuration a gate would use, with the statement that "the ungated
+    transducer already meets criterion 5 on this material, so the gate's
+    benefit is unmeasured here". Whether to keep a gate then rests on G1 and
+    G3 plus the reason to keep one: film score at film levels, songs and
+    effects beds that this corpus lacks. That is the owner's call.
+  - **(c)** Nothing passes. Run ungated; criterion 5 is judged on the
+    ungated transducer, and the summary names the gates that failed.
+
+Nothing here is evidence for the N100 or for D47's budget. On the N100 the
+chosen configuration is re-measured (as a `+gate-*` preset in the Phase 1
+thread sweep and long run), and its cost lands in criteria 1 and 2 there.
+
 ## Results
 
 `--out` defaults to `results/`, which is git-ignored.
@@ -676,7 +1164,7 @@ results are in `BASELINE.md`, "Punctuation freeze policy (2026-12-11)".
 | File | Content |
 |---|---|
 | `results/results-<time>.jsonl` | One row per run: metrics, host facts (CPU model, AVX2/AVX-VNNI/AVX-512, kernel, `pip freeze` of the venv when the run started, sherpa_onnx version), sha256 of every model file and engine binary loaded (`model_sha256`), sha256 of the harness and engine sources (`code_sha256`), the exact engine command, flags, and per-word lags in ms. No transcript text. |
-| `results/private/<run>.transcript.json` | Every stamped emission and the final display text; for the sherpa child also `ext` (stamp, segment, final, stable) and `raw` (stamp − punctuation time, segment, audio s, raw text, end). Keep it local. |
+| `results/private/<run>.transcript.json` | Every stamped emission and the final display text; for the sherpa child also `ext` (stamp, segment, final, stable) and `raw` (stamp − punctuation time, segment, audio s, raw text, end); with `--raw-ts` or a gate also `raw_ts` (token spans, parallel to `raw`); with a gate also `graw` (the gated text, same shape as `raw`) and `gate` (one decision record per segment, held words included). Keep it local. |
 | `results/private/<run>.oracle.json` | `tools/punct_oracle.py` output: the full-context oracle tokens (transcript text), next to the transcript or in its `--out-dir`; `rescore.py --oracle-dir DIR` (repeatable) reads the latter. Keep it local. |
 | `results/private/<run>.stderr` | The engine's stderr. |
 | `results/private/media-<run>.json` | The media-load result. |
@@ -703,6 +1191,10 @@ Flags a row can carry:
   (kept as shown, counted in `engine_stats.frozen_conflict`)
 - `PUNCT_MISMATCH`: the punctuation model returned a different token count
   from its input at least once
+- `GATE_ORDER_VIOLATION`: the gate's own self-check saw its gated text do
+  anything but append (a bug)
+- `GATE_PREFIX_VIOLATION`: a gated row whose punctuation policy counted a
+  prefix violation (the gate must keep `revises:false` true)
 - `NOT_RESCORED` (rescore only): the transcript was missing
 - `MODEL_NOT_IN_FETCH_LIST`: a sherpa model file `fetch.sh` never recorded
 - `GPU_BUILD_IN_VENV`: the venv holds a CUDA build (`+cuda`, `onnxruntime-gpu`
@@ -728,8 +1220,25 @@ so editing a seed cannot change the cache behind its back.
   records its accuracy (`pacing_late_ms_max`).
 - The Whisper policy is the simplest one (fixed chunks). LocalAgreement-2 or
   VAD-cut segments would change both lag and accuracy, and are not here.
-- No music or audio-event gate is implemented for transducers. Criterion 5
-  "after gating" cannot be fully judged until one exists.
+- The music/audio-event gate is built (README "Music gate") and was measured
+  in real time on corpus-gate on the dev host (BASELINE.md "Music gate",
+  2026-12-13). The ungated transducer wrote 1 word in 645 s of non-speech
+  there, so the gate's benefit is unmeasured. Criterion 5 met that way rests
+  on one word, and none of the material is film audio or a real HI feed.
+  The `+gate-vad` preset is the measured configuration (SV=0.5, PRE=0.6,
+  POST=0.3, D=1.6), but POST=0.3 and D=1.6 were both chosen after
+  corpus-gate's data was seen: POST=0.3 because POST=0 held 0 dB dialogue
+  words in replay, D=1.6 to hold the one false word that D=1 showed. Its
+  only demonstrated benefit is that word.
+  corpus-gate's speech items are synthetic mixes, and the
+  gate's configuration is chosen on the same corpus it is judged on (split A
+  for selection; split B is held out from that ranking only, not from the
+  design, which used the same speech clips). A segment's tail word is never
+  held before it closes, so an isolated word in music fails open whenever
+  its endpoint comes after its deadline; at D=1.6 that leaves room for an
+  endpoint up to about 1.9 s after a one-token word's token (appearance
+  about 0.35 s after it, plus 1.6 s). The one case on this corpus closed at
+  1.63 s; nothing here shows how often endpoints come later.
 - Pip packages are pinned by version, including dependencies, not by wheel
   hash, because the N100 may run a different CPython. `pip freeze` of the
   venv as it is at run time goes into every row.

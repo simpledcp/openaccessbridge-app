@@ -4,7 +4,9 @@
 # whisper.cpp engine. Re-running is cheap: verified items are skipped.
 #
 #   ./fetch.sh                      default set (shortlist + baselines + draft aligner)
-#   ./fetch.sh --all                also optional and measure-only models
+#   ./fetch.sh --all                also optional, measure-only and gate models
+#   ./fetch.sh --gate               also the gate candidates (set "gate": audio
+#                                   tagging and VAD models for tools/gate_scores.py)
 #   ./fetch.sh --seed DIR [--seed DIR2 ...]
 #                                   before downloading, look for each file (by
 #                                   name, depth <= 4) under DIR and reuse it if
@@ -21,16 +23,17 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE="${ASR_SPIKE_CACHE:-$HOME/.cache/oab-asr-spike}"
-SEEDS=(); ALL=0; SKIP_VENV=0; SKIP_BUILD=0; ONLY=""
+SEEDS=(); ALL=0; GATE=0; SKIP_VENV=0; SKIP_BUILD=0; ONLY=""
 IFS=: read -r -a _envseeds <<< "${ASR_SPIKE_SEED:-}"; for s in "${_envseeds[@]}"; do [ -n "$s" ] && SEEDS+=("$s"); done
 while [ $# -gt 0 ]; do
   case "$1" in
     --seed) SEEDS+=("$2"); shift 2 ;;
     --all) ALL=1; shift ;;
+    --gate) GATE=1; shift ;;
     --skip-venv) SKIP_VENV=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --only) ONLY="$2"; shift 2 ;;
-    -h|--help) sed -n 2,18p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,20p "$0"; exit 0 ;;
     *) echo "fetch.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -46,6 +49,7 @@ place() { # id kind url sha -> verified file in downloads/
   local id="$1" kind="$2" url="$3" sha="$4" name dst
   name="${url##*/}"; [ "$id" = "whisper.cpp-v1.9.6" ] && name="whisper.cpp-${name:0:12}.tar.gz"
   dst="$CACHE/downloads/$name"
+  case "$kind" in file=*) dst="$CACHE/downloads/${kind#file=}" ;; esac   # seeds are still looked up by the URL's name
   if [ -f "$dst" ] && verify "$dst" "$sha"; then echo "$dst"; return; fi
   for s in "${SEEDS[@]}"; do
     [ -d "$s" ] || continue
@@ -69,13 +73,13 @@ fail=0
 while IFS=$'\t' read -r id set kind url sha bytes licence note; do
   [ -z "$id" ] || [ "${id:0:1}" = "#" ] && continue
   if [ -n "$ONLY" ]; then [[ ",$ONLY," == *",$id,"* ]] || continue
-  elif [ "$set" != default ] && [ $ALL -eq 0 ]; then continue; fi
+  elif [ "$set" != default ] && [ $ALL -eq 0 ] && { [ "$set" != gate ] || [ $GATE -eq 0 ]; }; then continue; fi
   stamp="$CACHE/models/.$id.ok"; flist="$CACHE/models/.$id.files.sha256"
   if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$sha" ] && { [ -f "$flist" ] || [ "$id" = whisper.cpp-v1.9.6 ]; }; then
     log "$id: already verified"; continue; fi
   f=$(place "$id" "$kind" "$url" "$sha") || { fail=1; continue; }
   case "$kind" in
-    file) rm -f "$CACHE/models/${f##*/}"; cp --reflink=auto "$f" "$CACHE/models/${f##*/}"
+    file|file=*) rm -f "$CACHE/models/${f##*/}"; cp --reflink=auto "$f" "$CACHE/models/${f##*/}"
           (cd "$CACHE/models" && sha256sum "${f##*/}") > "$flist" ;;
     archive)
       if [ "$id" = whisper.cpp-v1.9.6 ]; then rm -rf "$CACHE/src/whisper.cpp"; mkdir -p "$CACHE/src/whisper.cpp"

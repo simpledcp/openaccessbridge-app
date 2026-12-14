@@ -792,3 +792,500 @@ L4_OPTS=M=0,L=12,H=0.8 ./freeze.sh long4
 Run one stage at a time. The real-time stages need the CPUs to themselves.
 `results/baseline/` is only read. Output goes to `results/freeze/`, which is
 git-ignored.
+
+## Gate candidates: offline scores (2026-12-13)
+
+**The labels at the top of this file apply here too.** Every figure is
+[M, dev host, OFFLINE, unverified refs]: `tools/gate_scores.py`, one process
+pinned to CPU 7, `num_threads=1`, not real time and not inside the engine
+child. Nothing here is a gate, a criterion figure or evidence for the N100.
+The corpus is the dev-host smoke corpus: three clean speech clips (248
+reference words, machine drafts) and four **synthetic** non-speech clips. It
+has no film score, no dialogue over music, no effects, crowd or lyrics, so it
+cannot show what D47's gate is for. Method: README.md, "Gate candidates:
+offline scores". Runs (git-ignored): `results/gate/scores/gate-20261213T103934`
+(scores), `gate-20261213T105122` and `gate-20261213T110118` (cost, every row
+with other load 0.23–0.25 cores). The scores were byte-identical in all three runs.
+
+### Cost: core-s per audio-s, model calls only, 1 thread, hop 0.32 s
+
+| model | W 0.48 s | 0.64 s | 0.96 s | 1.92 s |
+|---|---|---|---|---|
+| CED tiny int8 | 0.0123 | 0.0154 | 0.0215 | 0.0394 |
+| CED mini int8 | 0.0168 | 0.0212 | 0.0300 | 0.0551 |
+| CED small int8 | 0.0291 | 0.0367 | 0.0516 | 0.0954 |
+| Zipformer small AT int8 | 0.0561 | 0.0690 | 0.0941 | 0.1649 |
+| Zipformer AT int8 | 0.0805 | 0.0974 | 0.1317 | 0.2287 |
+| Silero v4 (k2-fsa) / Silero v6.2 / TEN VAD, per frame | 0.0054 / 0.0052 / 0.0065 | | | |
+
+The tagger's cost scales with W/hop (each window is a fresh full pass). The
+Python child's 10 ms loop and its glue are not in these figures.
+
+### Short windows: speech clips
+
+The taggers were trained on 10 s clips. `Speech` p50 over the windows of
+gb1_60 / jfk / two_cities, and the reference words (of 248) whose
+`speech_family` stayed under 0.2 in every window ending in [word start, word
+end + 0.5 s]:
+
+| model | W 0.48 s | 0.64 s | 0.96 s | 1.92 s |
+|---|---|---|---|---|
+| CED tiny | 0.01/0.01/0.04; 171 | 0.06/0.03/0.19; 49 | 0.57/0.31/0.63; 6 | 0.91/0.95/0.74; 0 (+5 unscored) |
+| CED small | 0.02/0.04/0.07; 99 | 0.16/0.12/0.29; 19 | 0.71/0.47/0.61; 2 | 0.93/0.95/0.73; 0 (+5) |
+| Zipformer small AT | 0.31/0.44/0.61; 7 | 0.86/0.81/0.93; 1 | 0.98/0.98/0.99; 0 | 1.00/1.00/1.00; 0 (+5) |
+| Zipformer AT | 0.50/0.61/0.77; 6 | 0.87/0.92/0.98; 0 | 0.98/0.99/1.00; 0 | 1.00/1.00/1.00; 0 (+5) |
+
+- CED's `Speech` collapses below about 1 s (CED mini is worse than tiny); it
+  needs about 2 s windows. The Zipformer taggers hold `Speech` high from 0.64 s.
+- "Unscored" words end inside an item's first W seconds, before any trailing
+  window exists; a live gate shows them (fail open).
+- VAD, the same count on the VAD's bank level: Silero v4 0 and Silero v6.2 0
+  (under 0.2 or under 0.5); TEN VAD 0 under 0.2 and 2 under 0.5.
+
+### Synthetic non-speech
+
+- **Taggers:** the highest `speech_family`/`voice_other` in any window on the
+  four clips is 0.014–0.023 for the CED models (their floor, on silence30), at
+  most 0.038 for Zipformer AT (roomtone30), and 0.20–0.31 for Zipformer small
+  AT at W ≤ 0.96 s (0.05 at 1.92 s), on tones30. `singing_family` stays at or below 0.018. `Music` on music30 is only
+  0.4–0.8: it is synthesised tones (top other labels: Sine wave, Harmonic).
+- **Silero v4 (sherpa-onnx's own `silero_vad.onnx`) calls music30 speech:**
+  the stock detector (threshold 0.5, 0.25 s / 0.5 s) says speech on 14.6% of
+  its frames, and the bank reaches 0.9.
+- **Silero v6.2 does not, in a continuous stream:** stock 0%, bank level at
+  most 0.15 on music30, 0.25 on tones30. A whisper.cpp probe of the baseline's
+  own `ggml-silero-v6.2.0` over each whole clip agrees (music30 max probability
+  0.31, no frame above 0.5); over 2 s chunks with the LSTM state reset per
+  chunk, as `whisper_engine.cpp` calls it, 7 of 15 music30 chunks reach a
+  frame of 0.5 or more. So the baseline's "Silero passed synthesised music as
+  speech" (observation 5) comes from that per-chunk reset with a max-over-chunk
+  rule, not from the model in a continuous stream. (The probe was a throwaway
+  in the session's scratch directory, not committed.)
+- **TEN VAD:** stock 0% on all four, but its bank level sits at 0.15–0.4 on
+  non-speech, and 30% of tones30 frames reach 0.5 in short bursts. It separates
+  worse at low thresholds than Silero v6.2.
+
+### What this does not show
+
+- Anything about dialogue over music, effects, crowd or songs. Speech is never
+  mixed with music here, and music30 is not music a tagger was trained on.
+- A gate's behaviour: the "words under θ" counts use one score and one
+  deadline. A real rule (hold only after sustained low speech evidence, fail
+  open at a deadline) has to be replayed against the engine's own word times.
+- The engine-child cost: Python glue, and a tagger sharing CPUs with the
+  transducer in real time.
+- The VAD's probability: sherpa-onnx 2.0.4's Python API exposes only the
+  state machine's decision, so `level` reads up to 0.15 high inside a triggered
+  run and misses a single frame above threshold.
+
+## Music gate (2026-12-13)
+
+**The labels at the top of this file apply here too.** Every figure in this
+section is [M, dev host, unverified refs] unless it is marked [E], [U],
+OFFLINE or OFFLINE REPLAY: engine pinned to CPUs 2–5, 2 threads, real-time
+paced, one process at a time. The speech items are **synthetic** mixes made
+for this spike. None of it is evidence for the N100 or for D47's budget. The
+full tables of the D=1 run below are in `results/gate/summary-d1.md`
+(git-ignored; its verbatim `gate.sh post` output is also kept alone in
+`results/gate/post-d1/summary-post.md`), and those of the D=1.6 run
+("Deadline 1.6 s", at the end) in `results/gate/summary.md`; the method is
+in `README.md`, "Music gate" and "Music gate: procedure".
+
+### Why
+
+D47 asks for a named music/audio-event gate as a Phase 1 deliverable, and on
+2026-12-13 the owner agreed what it may do ("The gate holds back words only
+when nobody is speaking"): film score runs under most dialogue, so music
+being present is never by itself a reason to drop a word. The gate decides
+what is shown, not what the engine hears; it fails open at a deadline; its
+decisions are final, so the display stays append-only; its delay and CPU
+count inside criteria 1 and 2; and its cost (reference words held during
+speech) is reported as plainly as its benefit (false words on non-speech,
+criterion 5). The earlier baseline could not test any of this: its only
+non-speech was four synthetic clips on which no transducer wrote a word.
+
+### Corpus
+
+`corpus-gate` (`fetch_gate_corpus.sh`, 31 items, 1512 s, outside the repo;
+README "Gate test corpus"):
+
+- **Non-speech, 645 s, real recordings:** 13 items of 45–50 s. Music (6
+  instrumental beds, 300 s), effects (4, 200 s: thunder, helicopter,
+  traffic, fireworks) and crowd (3, 145 s: one murmur with no distinct
+  speech, two applause).
+- **Lyrics, 170 s, real recordings:** three songs with English lyrics,
+  reported in their own column (run.py kind `lyrics`), never in criterion 5.
+- **Speech, 697 s, synthetic mixes:** the dev-host clips `gb1_60`, `jfk` and
+  `two_cities` (248 reference words) at clean, +20, +10, +5 and 0 dB
+  speech-to-music ratio, 15 items, 1240 reference words. Speech is fixed at
+  −23 dBFS over its words; each clip has one bed at every level (strings,
+  piano and sax lead, three beds in all), with 4 s of bed alone before and
+  after the speech.
+
+**Its limits, said plainly:**
+
+- **None of it is film audio, and none of it is a real HI capture** (B3).
+  A cinema HI feed is a dialogue-weighted mix whose music and effects levels
+  and processing differ from these mixes. Nothing here predicts behaviour
+  on a real HI feed.
+- The mixes are ours: real instrumental beds under read and spoken English,
+  not dialogue mixed for a film. There are no effects beds under dialogue
+  and no full-length songs.
+- The references are corpus-devhost's Parakeet machine drafts shifted by
+  4 s. **No person has checked them**, and every speech row carries
+  `REFERENCE_NOT_HUMAN_VERIFIED`.
+- The audio is small: 645 s of non-speech, so one false word moves
+  criterion 5 by 0.93 per 10 minutes.
+- **There is no held-out corpus.** Configurations were chosen on split A
+  (jfk and two_cities at every level, plus music-strings, music-piano,
+  music-saxlead, fx-thunder, fx-traffic, crowd-murmur and
+  lyrics-greensleeves). Split B (gb1_60 at every level plus the rest) is
+  held out from the pre-screen ranking only, not from the design: the
+  defaults and grid were informed by dev-host scores on the same three
+  speech clips. Split B's figures are optimistic, and all-item figures more
+  so.
+
+### Candidates
+
+Built for this measurement (README "Music gate"): `engines/event_gate.py`
+(the decisions, pure), `engines/gate_scorer.py` (the detectors, inside the
+engine child), the presets in `harness/run.py`, and
+`tools/gate_replay.py`. For every raw word the transducer writes, the gate
+decides once, shown or held. A word is shown as soon as any detector unit
+overlapping its evidence window `[first token − PRE, last token + POST]`
+says speech. It is held only when the word is closed, every detector has
+finished with its window, and all of them say no speech; `N` can add a
+requirement for non-speech evidence, never replace the speech condition. A
+word still undecided at first appearance + `D` is shown (fail open).
+
+| preset (`zipformer-en-int8+punct-phase1+…`) | detectors | defaults | offline cost on corpus-gate, core-s per audio-s [M, OFFLINE] |
+|---|---|---|---|
+| `gate-vad` | Silero v6.2 | SV=0.5, PRE=0.6, POST=0, D=1 (now POST=0.3, D=1.6: "Deadline 1.6 s") | 0.0051 |
+| `gate-zsat` | Zipformer small AT int8 | ST=0.2, W=0.96 | 0.0944 (0.1679 at W 1.92) |
+| `gate-cedt` | CED tiny int8 | ST=0.2, W=1.92, D=2 | 0.0404 (0.0219 at W 0.96) |
+| `gate-vad-zsat` | both | SV=0.5, ST=0.2, W=0.96 | 0.0996 |
+
+Offline cost: `gate_scores.py`, one process pinned to CPU 7, 1 thread,
+model calls only (`results/gate/scores/gate-20261213T120206`). On every
+non-speech item Silero v6.2's bank level stayed under 0.5 in every frame
+[M, OFFLINE].
+
+The pre-screen grid, fixed in `gate_replay.py` before any corpus-gate data
+was seen (amended once after review, also before): 21 configurations —
+7 `gate-vad` (the defaults, then SV 0.3 or 0.7, PRE 0.3 or 0.9, POST 0.3 or
+D 0.6, one at a time), 6 `gate-zsat`,
+3 `gate-cedt` and 5 `gate-vad-zsat`.
+
+### The decision rule
+
+Written 2026-12-13, before any corpus-gate data was seen, and **proposed by
+engineering; the owner may change it** (README "Music gate: procedure",
+quoted there in full). Judged on the rescored real-time rows of each gated
+configuration against the ungated control (`gate_replay.py gates`):
+
+- **G0 integrity:** all 31 items present for both; no row flagged
+  HOST_CONTENDED, PACING_LATE, BACKLOG_AT_EOF, ENGINE_EXIT_NONZERO, a prefix,
+  undeclared-revision, stable or gate violation, MODEL_NOT_IN_FETCH_LIST,
+  GPU_BUILD_IN_VENV or NOT_RESCORED; every row `revises:false`,
+  `prefix_violation` and `gate_order_violation` 0; replay `verify` passes
+  for every gated run.
+- **G1 safety, the owner's priority:** reference words lost to a hold —
+  clean 0; +20 and +10 dB at most 0.5% each; +5 dB at most 2%; 0 dB
+  reported, not gated. Judged on all items and on split B.
+- **G2 benefit:** false words per 10 minutes on score, effects and crowd,
+  gated against ungated. If the ungated control already meets criterion 5
+  (≤ 1 per 10 min), G2 is "unmeasured on this material" and does not block;
+  otherwise the gated figure must be lower.
+- **G3 cost:** added display-stable p95 on speech ≤ 0.3 s; gate CPU ≤ 0.1
+  core-s per audio-s.
+- **Tie-break:** fewest reference words lost to a hold, then lowest CPU.
+- **Outcomes:** (a) the control is over 1 per 10 min: recommend the
+  first-ranked configuration passing G0–G3; (b) the control already meets
+  criterion 5: say "the ungated transducer already meets criterion 5 on this
+  material, so the gate's benefit is unmeasured here", and name the
+  configuration passing G0, G1 and G3 as the one a gate would use — keeping a
+  gate is then the owner's call; (c) nothing passes: run ungated.
+- **Pre-screen** (OFFLINE REPLAY over the control plus the scores, split A):
+  up to 3 configurations go to real time. "If none passes, the configuration
+  with the fewest reference words lost to a hold among those passing G0 and
+  G3 is run alone, labelled as having failed the pre-screen."
+
+### What was run
+
+One stage at a time, in order (`gate.sh`), nothing beside a real-time stage:
+
+1. **checks:** 0 failures.
+2. **scores** (OFFLINE): on corpus-gate, no flags.
+3. **regress** (real time): gate off, with and without `--raw-ts`, on
+   corpus-devhost jfk and gb1_60: 4 of 4 row pairs identical to the adopted
+   run 20261211T213438 (display text, stable counts, raw lines, end reasons).
+   Gate-off is unchanged.
+4. **control** (real time): the adopted primary preset, gate off,
+   `--raw-ts`, all 31 items (runs 20261213T122355, T123656, T124854).
+5. **prescreen** (OFFLINE REPLAY): `tslag`, then the 21-configuration grid.
+6. **gated** (real time): one configuration, all 31 items (runs
+   20261213T125312, T130614, T131813).
+7. **post:** replay `verify` reproduced 31 of 31 gated runs exactly
+   (decisions, gated text, counters, punctuation); rescore; summary;
+   decision rule.
+
+(README numbers control 3 and regress 4; they were run the other way round.
+The two are independent.) No real-time row carried HOST_CONTENDED,
+PACING_LATE or BACKLOG_AT_EOF, so nothing was re-run. Other host load was at
+most 0.32 cores (control) and 0.30 (gated); pacing was late by at most 1.6
+ms. Every speech row carries `REFERENCE_NOT_HUMAN_VERIFIED`; the 16
+non-speech and lyrics rows carry no flag.
+
+### Pre-screen: OFFLINE REPLAY, not a measurement
+
+- **Token-timestamp lags** (`tslag` on the control), p50 / p95: first token
+  after reference start 0.36 / 0.56 s and last token after reference end
+  0.16 / 0.36 s (1161 equal pairs each); first appearance after first token
+  0.35 / 0.47 s (all 1228 engine words; 0 words lack token spans). The p50s
+  match the figures behind PRE = 0.6, POST = 0 and the 0.39 s fallback, so
+  nothing was revisited. The README defines no numeric test for
+  "disagrees", so that is a judgement, not a test.
+- **No configuration passed on split A.** Split A's control showed 2.00
+  false words per 10 minutes (one word in 300 s), so G2 was measured there,
+  and no configuration held that word (reason below). All 21 failed G2; all
+  21 passed the replay G0, G1 and G3.
+- **Reference words lost, by POST.** 15 configurations lost 0 of 705 on
+  split A: `gate-vad` POST=0.3 and every tagger row. The other 6, every
+  `gate-vad` row with POST=0, lost 1 or 3, **all at 0 dB**. The `gate-vad`
+  preset at its then defaults (SV=0.5, POST=0) lost 1/141 at 0 dB on split A
+  and 3/107 (2.8%) on split B; SV=0.7 lost 3/141 and 4/107 (3.7%). Why POST
+  = 0.3 removes these losses is not shown: the last-token lag is positive,
+  so the window already reaches past each word's reference end at POST = 0.
+  A VAD-side lag or short unvoiced words would have to be shown; neither
+  was checked.
+- **The fallback branch chose the one configuration run.** The fallback
+  sentence names no tie-break for a 15-way tie. The ranking's second key,
+  lowest cost, leaves one: `gate-vad` SV=0.5, PRE=0.6, POST=0.3, D=1
+  (0.0051; next cheapest `gate-cedt` 0.0404, `gate-zsat` 0.0944,
+  `gate-vad-zsat` 0.0996). The tool chose the same and labelled it "FAILED
+  PRE-SCREEN, run to measure integrity and cost only". Applying that
+  tie-break is a reading of the rule, flagged as such.
+
+### Results: speech by music level
+
+Real time, all 15 speech items. Control = ungated with `--raw-ts`; gated =
+`+gate-vad` SV=0.5, PRE=0.6, POST=0.3, D=1. Lags in seconds.
+
+| music level | ref words | WER ungated / gated | reference words lost to a hold | held insertions speech / pads | display-stable p50 / p95 / max, ungated | gated |
+|---|---|---|---|---|---|---|
+| clean | 248 | 6.5% / 6.5% | 0 (0.00%) | 0 / 0 | 0.83 / 1.35 / 2.15 | same |
+| +20 dB | 248 | 5.6% / 5.6% | 0 (0.00%) | 0 / 0 | 0.83 / 1.35 / 2.15 | same |
+| +10 dB | 248 | 6.9% / 6.9% | 0 (0.00%) | 0 / 0 | 0.82 / 1.35 / 2.15 | 0.82 / 1.33 / 2.15 |
+| +5 dB | 248 | 7.3% / 7.3% | 0 (0.00%) | 0 / 0 | 0.83 / 1.35 / 2.15 | same |
+| 0 dB | 248 | 8.1% / 8.1% | 0 (0.00%) | 0 / 0 | 0.87 / 1.39 / 2.15 | 0.86 / 1.39 / 2.15 |
+| all speech | 1240 | 6.9% / 6.9% | 0 (0.00%) | 0 / 0 | 0.83 / 1.35 / 2.15 | same |
+
+- **Split B** (gb1_60 only, 107 words per level): WER 12.1%, 10.3%, 13.1%,
+  15.0% and 15.9% from clean to 0 dB, identical gated; 0 words lost at
+  every level; display-stable p95 1.51–1.71 s, identical gated.
+- The gate decided every speech word S (speech evidence) at first
+  appearance: release delay 0.00 s at p50, p95 and max. The display text is
+  the control's.
+- The engine wrote no words in the mixes' music-only pads, ungated: 0 of
+  its final words lay outside the reference speech span on any speech item.
+  So the gate had nothing there to hold.
+
+### Results: non-speech by category, and lyrics
+
+| kind | category | items | audio s | words shown ungated (per 10 min) | words shown gated (per 10 min) | held |
+|---|---|---|---|---|---|---|
+| non-speech | music (score alone) | 6 | 300 | 1 (2.00) | 1 (2.00) | 0 |
+| non-speech | effects | 4 | 200 | 0 (0) | 0 (0) | 0 |
+| non-speech | crowd | 3 | 145 | 0 (0) | 0 (0) | 0 |
+| **non-speech** | **total, criterion 5** | 13 | 645 | **1 (0.93)** | **1 (0.93)** | 0 |
+| lyrics | songs, apart | 3 | 170 | 181 | 171 | 10 |
+
+- **The one false word** was "HERE" in music-saxlead (tokens at 1.28–1.40
+  s, first shown at 1.75 s). Nobody was speaking and the VAD said so, but it
+  was its segment's last word, and the gate holds a word only once it is
+  closed. The segment closed at 3.03 s — 1.63 s after the word's last token,
+  not the 1.2 s endpoint rule 2 names — which was 0.28 s after the word's
+  deadline (2.75 s). So it was shown at the deadline (F). [E, from this one
+  word, not a general property]: with D = 1 s, a lone word in music may
+  close after its deadline and so is rarely held.
+- **Lyrics:** 10 words held, 3 in greensleeves and 7 in rain1923, 0 in
+  leash; 5 more lyric words were shown at their deadline. Holding sung words
+  is a loss D47 discloses, not a benefit.
+
+### Cost and integrity
+
+| rows | engine process CPU, core-s per audio-s, ungated / gated | RTF ungated / gated | gate CPU (`gate_cpu_s`) |
+|---|---|---|---|
+| speech | 0.658 / 0.684 | 0.201 / 0.225 | 0.0253 |
+| non-speech | 0.540 / 0.567 | 0.161 / 0.186 | 0.0250 |
+| lyrics | 0.627 / 0.647 | 0.191 / 0.214 | 0.0262 |
+
+- Gate CPU is CPU time on the child's main thread in the gate, inside the
+  process figure; the G3 bar is 0.1. It is about 5× the offline Silero
+  figure (0.0051), which counts model calls only in a separate process; the
+  two are measured differently (README). The gate adds about 0.026 core-s
+  per audio-s to the engine and about 0.024 to RTF.
+- Added display-stable p95 on speech: 0.00 s.
+- Every row declares `revises:false`; prefix violations, gate order
+  violations and words without token spans are all 0.
+
+### Outcome
+
+By the pre-registered rule: **(b). The ungated transducer already meets
+criterion 5 on this material, so the gate's benefit is unmeasured here.**
+
+- **Criterion 5 is met by one word's margin:** 1 word in 645 s (0.93 per 10
+  minutes); a second would give 1.86 and fail. Score alone is 2.00 per 10
+  minutes (1 word in 300 s), and split A is 2.00. The pass depends on 345 s
+  of effects and crowd that produced no words.
+- **The configuration a gate would use** is `+gate-vad` with
+  `--gate-opts SV=0.5,PRE=0.6,POST=0.3,D=1`. It passed G0, G1 and G3 in real
+  time: 0 reference words lost at every level, overall and on split B; 0.00
+  s added display-stable p95; gate CPU 0.0253 core-s per audio-s. The same
+  configuration had been labelled as failing the pre-screen (on G2 alone).
+  The rule does not say whether outcome (b) may name it; read literally, it
+  applies to the real-time rows, and `gates` reports (b). Flagged.
+- **The measured 0 belongs to POST = 0.3 only.** In OFFLINE REPLAY the
+  preset's own defaults (POST=0) held 1/141 (A) and 3/107 (B) reference
+  words at 0 dB. If a gate is kept, the preset default must change to
+  POST=0.3, or it is not the measured configuration. POST=0.3 was chosen on
+  split A of this same corpus. (Since done, with D=1.6 as well: "Deadline
+  1.6 s" below.)
+- **The gate did nothing on this material:** 0 words held on speech, 0 on
+  score, effects and crowd; WER, display text and lags identical to the
+  control. Its only holds were 10 sung words.
+- **Whether to keep a gate is the owner's call.** The rule's words: it rests
+  on "film score at film levels, songs and effects beds that this corpus
+  lacks". Plainly: score mixed at film levels, effects beds under dialogue
+  at film levels, and full-length songs.
+
+### What this does not show
+
+- **Anything about a real HI feed or film audio.** The mixes are synthetic,
+  three clips over three beds at fixed speech level; a dialogue-weighted
+  cinema HI mix differs, and there is no real HI capture (B3).
+- **A benefit.** The control wrote one word on non-speech; there was almost
+  nothing for a gate to remove. Whether this gate reduces false words where
+  the transducer writes more of them is [U].
+- **How often isolated words fail open.** The tail-word mechanism is shown
+  once.
+- **Why POST = 0.3 helps** at 0 dB, or whether it would on other dialogue.
+- **Anything about the N100.** The gate's CPU and delay there are
+  re-measured as a `+gate-*` preset in the Phase 1 thread sweep and long
+  run.
+- **Lag or accuracy against a verified reference.** No reference here was
+  checked by a person.
+
+### Deadline 1.6 s (post hoc, 2026-12-13)
+
+**This change was made after the data above had been seen, and its one
+demonstrated benefit is the very word that motivated it.** The
+pre-registered rule is not re-written, and nothing in this subsection was
+held out from anything.
+
+- **Why.** The owner, after the D=1 run: "try the 1.6 s fix, then commit".
+  The one false word, "HERE" in music-saxlead, could be held only once its
+  segment closed, and with no later word only the endpoint closes it (rule
+  2: at least 1.2 s of trailing silence after decoded text; here it closed
+  at 3.03 s, 1.63 s after the word's last token). A one-token word first
+  appears about 0.2–0.5 s after its token (0.35 s here), so at D = 1 s the
+  deadline (2.75 s) came first and the word was shown (F). At D = 1.6 s the
+  deadline is 3.35 s. The `+gate-vad` preset now defaults to exactly the
+  measured configuration, SV=0.5, PRE=0.6, POST=0.3, D=1.6
+  (`harness/run.py`); `event_gate.py`'s module defaults (POST=0, D=1) and
+  the pre-screen grid's 21 rows are unchanged (the grid's `gate-vad` rows
+  now name their old base, `gate_replay.py` `GRID_BASE`, because they are
+  parsed on top of the preset and two of them would otherwise have become
+  one; `test_gate.py` pins them). `test_gate.py` `deadline_tests` checks the
+  case: held at D = 1.6, shown at D = 1, and still shown at D = 1.6 when the
+  endpoint comes after the deadline.
+- **The replay first** (OFFLINE REPLAY, not a measurement; over the same
+  control and scores, `results/gate/replay/replay-config-20261213T202845.jsonl`):
+  `gate-vad` SV=0.5, PRE=0.6, POST=0.3 at D = 1, 1.6 and 2. Split A's
+  non-speech went from 2.00 false words per 10 minutes at D = 1 to 0.00 at
+  D = 1.6 and D = 2; reference words lost were 0 of 705 (A) and 0 of 535
+  (B) at every D, and added display-stable p95 0.0. D = 1.6 is the shorter
+  of the two deadlines that held the word.
+- **Real time:** `GATED="gate-vad" ./gate.sh gated`, the preset with no
+  override, all 31 items (runs 20261213T203301, T204604, T205802), against
+  the same control. The rows do not record `run.py`'s arguments or `GATED`,
+  so "no override" rests on the stage command; an override of D=1.6 would
+  have run the same configuration, and every row's `gate_params` and
+  `engine_cmd` show SV=0.5, PRE=0.6, POST=0.3, D=1.6. Tables: `results/gate/summary.md`.
+
+| figure | control (ungated) | D = 1 | D = 1.6 |
+|---|---|---|---|
+| reference words lost to a hold, clean / +20 / +10 / +5 / 0 dB (248 each) | – | 0 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 |
+| WER clean / +20 / +10 / +5 / 0 dB | 6.5 / 5.6 / 6.9 / 7.3 / 8.1% | same | same |
+| split B (107 words per level): lost; WER | – ; 10.3–15.9% (13.3% pooled) | 0 ; same | 0 ; same |
+| music, 300 s: words shown (per 10 min) | 1 (2.00) | 1 (2.00), shown F | **0 (0.00)**, 1 held |
+| effects, 200 s / crowd, 145 s | 0 / 0 | 0 / 0 | 0 / 0 |
+| **non-speech total, 645 s (criterion 5)** | **1 (0.93)** | **1 (0.93)** | **0 (0.00)** |
+| lyrics, 181 sung words: shown (held) | 181 | 171 (10) | 167 (14) |
+| display-stable p50 / p95 / max s, all speech | 0.83 / 1.35 / 2.15 | 0.83 / 1.35 / 2.15 | 0.83 / 1.35 / 2.15 |
+| added display-stable p95 s | – | 0.00 | 0.00 |
+| gate CPU, core-s per audio-s (speech) | – | 0.0253 | 0.0255 |
+| decisions, all rows | – | S 1394, H 10, F 6 | S 1394, H 15, F 1 |
+
+- **The word:** "HERE" was held at its segment end, 3.03 s, 0.32 s before
+  its new deadline. The transducer's raw stream for that item was the same
+  in the control and both gated runs (first shown 1.75 s, endpoint 3.03 s).
+- **Delay:** every one of the 1228 speech words was decided S at first
+  appearance, as at D = 1, so release delay was 0.00 s at p50, p95 and max
+  and the display text is the control's. Per-level display-stable figures
+  differ from the control by at most 0.01 s (split B clean p95 1.51 → 1.52
+  s) and the D = 1 run's by at most 0.02 s (+10 dB p95 1.33 at D = 1); the
+  gate released those words at once, so this is run-to-run timing, not the
+  gate. The delay a longer deadline can add (a low-evidence word that
+  nothing closes waits up to 1.6 s instead of 1 s) did not occur here.
+- **Lyrics:** 4 more sung words were held (rain1923: the 4 shown at their
+  deadline at D = 1 were held; greensleeves still 3 held, 1 shown F; leash
+  none). Holding sung words is a loss D47 discloses, not a benefit.
+- **Cost and integrity:** gate CPU 0.0255 core-s per audio-s on speech
+  (0.0254 all rows; bar 0.1); engine process CPU on speech 0.658 ungated,
+  0.684 gated. Every row `revises:false`; prefix violations, gate order
+  violations and words without token spans 0; replay `verify` reproduced 31
+  of 31 gated runs exactly (decisions, gated text, counters, and the
+  punctuation on the 15 speech rows). No row carried HOST_CONTENDED,
+  PACING_LATE or BACKLOG_AT_EOF; other host load at most 0.32 cores, pacing
+  late at most 0.7 ms. The only code difference from the control's run is
+  `harness/run.py` (the preset line).
+- **By the rule:** still outcome (b). The ungated control meets criterion
+  5 (0.93), so G2 is unmeasured; the gated 0.00 is reported, not credited.
+  G0, G1 and G3 pass.
+
+**What it does not show:**
+
+- **A benefit beyond one word**, and that word is the reason for the
+  change. Reducing 1 word to 0 on 645 s is the whole of the evidence.
+- **That 1.6 s is right elsewhere.** It was tuned on this corpus to clear
+  one endpoint delay (1.63 s after the last token); a word whose segment
+  closes later is still shown, and dialogue whose low-evidence words wait
+  longer is not in this corpus.
+- **Anything about film audio or a real HI feed** (synthetic mixes; B3), or
+  the N100 (dev host only).
+
+### Reproduce
+
+```sh
+cd spikes/asr
+./fetch.sh --gate
+./fetch_gate_corpus.sh
+./gate.sh checks
+./gate.sh scores
+./gate.sh control
+./gate.sh regress
+./gate.sh prescreen
+GATED="gate-vad:SV=0.5,PRE=0.6,POST=0.3,D=1" ./gate.sh gated   # the D=1 run
+./gate.sh post
+GATED="gate-vad" ./gate.sh gated   # the D=1.6 run: the preset as it now is
+./gate.sh post
+```
+
+Run one stage at a time; the real-time stages need the CPUs to themselves
+(enforced by locks). Output goes to `results/gate/`, which is git-ignored.
+`gate.sh post` rewrites `results/gate/summary.md` and reads
+`results/gate/gated/` whole, so move one run's `gated/`, `post/` and
+`summary.md` aside before the next (the D=1 run's are `gated-d1/`,
+`post-d1/` and `summary-d1.md`). Each composed summary puts a head note or
+headline tables above the verbatim post output.

@@ -404,8 +404,11 @@ counts false words on a real non-speech reel.
 These are not bugs to fix in v1; they are limits to state.
 
 - **Sung lyrics.** Captions carry lyrics (DCMP 602: verbatim with ♪; FCC
-  79.1(j)(2)(i) covers "song lyrics"). The music gate that suppresses
-  hallucination also suppresses real lyrics, silently. Disclose it.
+  79.1(j)(2)(i) covers "song lyrics"). A gate that holds words back when
+  nobody is speaking may hold lyrics back too, or let them through garbled.
+  Disclose it. *(corrected 2026-12-13: this said the music gate suppresses
+  real lyrics; the gate holds back words only when no speech is detected, and
+  music alone never drops words — D47.)*
 - **Foreign-language dialogue.** Every candidate is English-only. An English
   model turns foreign speech into confident English nonsense, presented as
   dialogue. DCMP 604's `[speaking French]` rule needs language identification,
@@ -775,7 +778,7 @@ braille users (DeafBlind patrons) hear text repeated and fall behind.
 
 | State | Patron sees | Staff sees |
 |---|---|---|
-| Idle: engine running, nothing transcribed for a while | "Nothing transcribed right now" *(corrected after D47: the appliance cannot know nobody is speaking — the music gate and decode failures also produce no text)* (never a blank box; D40 records a blank caption area as indistinguishable from a dead phone, `DECISIONS.md:806-815`) | — |
+| Idle: engine running, nothing transcribed for a while | "Nothing transcribed right now" *(corrected after D47: the appliance cannot know nobody is speaking — speech the gate fails to detect and decode failures also produce no text)* (never a blank box; D40 records a blank caption area as indistinguishable from a dead phone, `DECISIONS.md:806-815`) | — |
 | Low confidence / high noise | "Hard to hear — text may be unreliable", driven by transducer confidence or the input qualifier's noise-floor estimate [E] *(corrected after D47: the qualifier has no SNR, `internal/audio/qualifier/qualifier.go:9,47`; whether confidence tracks noise or errors is untested, and Phase 1 measures it)* | matching warning |
 | Running behind (word lag above a threshold, e.g. ~6 s [E]) | "Running behind" | `asr_lag_over_budget` |
 | Skip to live | `[...]` in the text | `skipped_audio_ms` count |
@@ -1052,7 +1055,9 @@ a replacement for authored captions, and sets the accuracy threshold (e).
      needs the loopback rig; D47 states the proxy Phase 1 actually measures.)
   4. Word accuracy on the licensed corpus with human references, reported next
      to the 98–99% live-caption norms (FCC example 99%, Ofcom NER 98%), meets the
-     threshold the owner set **before** the run.
+     threshold the owner set **before** the run. Gate on; reported overall and
+     for dialogue over music at each music level, with the reference words the
+     gate held back during speech counted beside it *(added 2026-12-13)*.
   5. False words on the non-speech reel ≤ 1 per 10 minutes after gating (songs
      with lyrics reported separately).
   6. Model licence cleared for commercial redistribution.

@@ -18,6 +18,9 @@ next to the transcript), the row also gets punct_q_oracle (final display
 against the same model with full segment context on the run's own
 segmentation) and punct_q_ceiling (that oracle against the reference). The
 oracle is computed after the run, so its cost is in no measured figure.
+
+Gate figures (run.gate_metrics: held reference words, raw WER, release delay)
+are recomputed for every sherpa row with raw events, gated or not.
 """
 import argparse
 import datetime as dt
@@ -56,12 +59,18 @@ def main():
             if r["kind"] != "speech":
                 # no reference to score against; re-derive the rewrite counts and the policy flags
                 if os.path.exists(tp):
-                    ns = metrics.score_nonspeech([tuple(e) for e in json.load(open(tp))["events"]])
+                    tj = json.load(open(tp))
+                    ns = metrics.score_nonspeech([tuple(e) for e in tj["events"]])
+                    if r.get("engine_type") == "sherpa":
+                        r.update(run.gate_metrics([tuple(e) for e in tj.get("raw") or []], tj.get("gate"), None,
+                                                  r.get("engine_stats") or {}, r["audio_s"] + r["tail_s"],
+                                                  tj.get("raw_ts")))
                     r.update({k: ns[k] for k in ("revisions_display", "prefix_violations", "visible_rewrites")})
-                    flags = set(r["flags"]) - {"PREFIX_VIOLATION", "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS"}
+                    flags = set(r["flags"]) - {"PREFIX_VIOLATION", "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS",
+                                              "GATE_ORDER_VIOLATION", "GATE_PREFIX_VIOLATION"}
                     if r.get("declared_revises") is False and ns["revisions_display"]:
                         flags.add("UNDECLARED_REVISIONS")
-                    r["flags"] = sorted(flags | set(run.policy_flags(r)))
+                    r["flags"] = sorted(flags | set(run.policy_flags(r)) | set(run.gate_flags(r)))
                 out.write(json.dumps(r) + "\n")
                 continue
             if not os.path.exists(tp):
@@ -80,7 +89,7 @@ def main():
                     break
             its = [items[i] for i in r["items"]]
             loops = r.get("loops", 1)
-            words, ends, refs, off, rtoks = [], [], [], 0.0, []
+            words, ends, refs, off, rtoks, rspans = [], [], [], 0.0, [], []
             for _ in range(loops):
                 for it in its:
                     ref, w, en = run.load_ref(it)
@@ -88,6 +97,7 @@ def main():
                     rtoks += [x for x, _s, _e in ref["words"]]
                     words += w
                     ends += [x + off for x in en]
+                    rspans += run.ref_word_spans(ref, off)
                     off += len(run.read_wav16(it["audio_path"])) / 32000.0
             if loops == 1:
                 sc = metrics.score_speech(ev, words, ends)
@@ -105,7 +115,8 @@ def main():
             verified = all(run.refs_tool.verified(x) for x in refs)
             r["reference"] = run.reference_block(its, refs)
             flags = set(r["flags"]) - {"REFERENCE_NOT_HUMAN_VERIFIED", "PREFIX_VIOLATION", "STABLE_VIOLATION",
-                                       "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS"}
+                                       "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS",
+                                       "GATE_ORDER_VIOLATION", "GATE_PREFIX_VIOLATION"}
             if not verified:
                 flags.add("REFERENCE_NOT_HUMAN_VERIFIED")
             if r.get("declared_revises") is False and sc["revisions_display"]:
@@ -113,6 +124,10 @@ def main():
             r.update(run.policy_metrics(ev, ext, raw, words, ends, rtoks, sc, oracle))
             r["oracle"] = "yes" if oracle is not None else None
             flags |= set(run.policy_flags(r))
+            if r.get("engine_type") == "sherpa":
+                r.update(run.gate_metrics(raw or [], tj.get("gate"), words, r.get("engine_stats") or {}, r["audio_s"] + r["tail_s"],
+                                          tj.get("raw_ts"), rspans))
+                flags |= set(run.gate_flags(r))
             r["flags"] = sorted(flags)
             r.update({
                 "word_lag_s": run.summarise_lags(sc["lags"]),

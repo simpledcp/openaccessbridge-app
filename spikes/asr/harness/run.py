@@ -46,6 +46,8 @@ SPIKE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(SPIKE, "tools"))
 sys.path.insert(0, os.path.join(SPIKE, "engines"))
+import event_gate  # noqa: E402  (pure: gate parameter parsing)
+import gate_scorer  # noqa: E402  (its model table only; sherpa_onnx is not imported)
 import metrics  # noqa: E402
 import punct_policy  # noqa: E402  (pure: parameter parsing and each mode's revises declaration)
 import refs as refs_tool  # noqa: E402
@@ -109,6 +111,44 @@ for _n, (_m, _o) in FREEZE_PRESETS.items():
     ENGINES[_n] = dict(ENGINES["zipformer-en-int8+punct"], punct_mode=_m, punct_opts=_o,
                        role=f"freeze-policy candidate ({_m} {_o}); shortlist engine")
 
+# Gate configurations (D47 "The gate holds back words only when nobody is
+# speaking"; README.md "Music gate") on the D47 Phase 1 primary punctuation
+# preset: (kind, {source: gate_scorer.MODELS name}, default --gate-opts).
+# --gate-opts on the command line overrides parameters of a gate preset (the
+# row records the parameters it ran with, gate_params).
+GATE_PRESETS = {
+    # POST=0.3 and D=1.6 are the configuration measured in real time (BASELINE.md "Music gate",
+    # "Deadline 1.6 s"). Both were chosen on corpus-gate after its data was seen (post hoc):
+    # POST=0.3 from the pre-screen grid, and D=1.6 so that an isolated word in music, closed only
+    # by the endpoint (rule 2: >= 1.2 s of trailing silence), is decided before its deadline.
+    # event_gate.DEFAULTS and the pre-screen grid (gate_replay.GRID_BASE) keep POST=0, D=1.
+    "zipformer-en-int8+punct-phase1+gate-vad": ("vad", {"vad": "silero-v6.2"}, "SV=0.5,PRE=0.6,POST=0.3,D=1.6"),
+    "zipformer-en-int8+punct-phase1+gate-zsat": ("tag", {"tag": "zipformer-small-at"}, "ST=0.2,W=0.96,HOP=0.32"),
+    "zipformer-en-int8+punct-phase1+gate-vad-zsat": ("vad+tag", {"vad": "silero-v6.2", "tag": "zipformer-small-at"},
+                                                     "SV=0.5,ST=0.2,W=0.96,HOP=0.32"),
+    # D=2: a tagger hold needs every trailing window that overlaps the word's window
+    # (W - HOP = 1.6 s past it, up to one HOP more on the grid); at D=1 the deadline
+    # always came first and the preset could never hold (test_gate.py reach_tests)
+    "zipformer-en-int8+punct-phase1+gate-cedt": ("tag", {"tag": "ced-tiny"}, "ST=0.2,W=1.92,HOP=0.32,D=2"),
+}
+for _n, (_k, _ms, _o) in GATE_PRESETS.items():
+    ENGINES[_n] = dict(ENGINES["zipformer-en-int8+punct-phase1"], gate_kind=_k, gate_models=_ms, gate_opts=_o,
+                       gate_licence="; ".join(f"{m}: {gate_scorer.MODELS[m]['licence']}" for m in _ms.values()),
+                       role=f"gate candidate ({_k} {'+'.join(_ms.values())}) on the D47 Phase 1 primary preset")
+
+
+def gate_config(name, args):
+    """(kind, params) the engine runs its gate with, or (None, None)."""
+    e = ENGINES[name]
+    if not e.get("gate_kind"):
+        if getattr(args, "gate_opts", None):
+            sys.exit(f"run.py: --gate-opts given but {name} has no gate (use a +gate-* preset)")
+        return None, None
+    try:
+        return e["gate_kind"], event_gate.parse_opts(e["gate_kind"], e["gate_opts"] + "," + (getattr(args, "gate_opts", None) or ""))
+    except ValueError as ex:
+        sys.exit(f"run.py: {name}: {ex}")
+
 
 def punct_config(name, args):
     """(mode, params) the engine runs with: a preset's own, else the command
@@ -146,6 +186,18 @@ def engine_cmd(name, threads, args):
         need = [f"{d}/{e[k]}" for k in ("encoder", "decoder", "joiner")] + [f"{d}/tokens.txt"]
         if e.get("punct"):
             need += [os.path.join(m, e["punct"], "model.int8.onnx"), os.path.join(m, e["punct"], "bpe.vocab")]
+        gk, gp = gate_config(name, args)
+        if gk:
+            cmd += ["--gate-kind", gk, "--gate-opts", event_gate.opts_str(gp), "--gate-threads", "1"]
+            for src, mname in e["gate_models"].items():
+                paths = gate_scorer.model_paths(mname, m)
+                need += paths
+                if src == "vad":
+                    cmd += ["--gate-vad", paths[0]]
+                else:
+                    cmd += ["--gate-tagger", f"{gate_scorer.MODELS[mname]['arch']}:{paths[0]}", "--gate-labels", paths[1]]
+        elif getattr(args, "raw_ts", False):
+            cmd += ["--raw-ts"]
     else:
         cmd = [os.path.join(CACHE, "bin", "whisper_engine"), "--model", os.path.join(m, e["model"]),
                "--vad", os.path.join(m, e["vad"]), "--threads", str(threads), "--chunk-s", str(e["chunk_s"])]
@@ -215,7 +267,8 @@ def code_hashes():
     scoring and engine code produced it (the directory may be untracked)."""
     out = {}
     for rel in ("harness/run.py", "harness/metrics.py", "harness/media_load.py", "tools/refs.py",
-                "engines/sherpa_engine.py", "engines/punct_policy.py", "engines/whisper_engine.cpp"):
+                "engines/sherpa_engine.py", "engines/punct_policy.py", "engines/whisper_engine.cpp",
+                "engines/event_gate.py", "engines/gate_scorer.py"):
         try:
             out[rel] = sha256(os.path.join(SPIKE, rel))[:16]
         except OSError:
@@ -531,6 +584,12 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
     ext = [(t - t0, o.get("seg", 0), bool(o.get("final")), o.get("stable")) for t, o in events if o.get("ev") == "text"]
     raw = [(t - t0 - (o.get("p_ms") or 0) / 1000.0, o.get("seg", 0), o.get("a"), o.get("raw", ""), bool(o.get("end")))
            for t, o in events if o.get("ev") == "raw"]
+    # gate / --raw-ts (sherpa child): per-word token spans parallel to raw; the gated
+    # text the policy was driven with (graw, same shape as raw); one decision record per segment
+    raw_ts = [o.get("ts") for _t, o in events if o.get("ev") == "raw"]
+    graw = [(t - t0 - (o.get("p_ms") or 0) / 1000.0, o.get("seg", 0), o.get("a"), o.get("raw", ""), bool(o.get("end")))
+            for t, o in events if o.get("ev") == "graw"]
+    gate = [dict(o, t=round(t - t0, 4)) for t, o in events if o.get("ev") == "gate"]
     # why each segment ended (sherpa child, newer runs): [seg, "silence"|"forced"|"eof", seconds since reset]
     end_reasons = [[o.get("seg", 0), o["reason"], o.get("seg_s")] for _t, o in events
                    if o.get("ev") == "raw" and o.get("end") and o.get("reason")]
@@ -540,6 +599,8 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
     return {
         "exit": p.returncode, "texts": texts, "ext": ext if any(x[3] is not None for x in ext) else None,
         "raw": raw or None, "end_reasons": end_reasons or None, "stats": stats, "bad_lines": len(lines), "ready": clock["ready"],
+        "raw_ts": raw_ts if any(x is not None for x in raw_ts) or gate else None,
+        "graw": graw if gate else None, "gate": gate or None,
         "load_s": round(load_wall, 3), "feed_wall_s": round(feed_wall, 3),
         # criterion 2: ready -> process exit, so a backlog decoded after end of input is counted
         "cpu_stream_s": (cpu_exit - cpu_ready) if cpu_ready is not None else None,
@@ -628,6 +689,9 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         "declared_revises": obs["ready"].get("revises"),
         "punct_mode": punct_config(name, args)[0],
         "punct_params": punct_config(name, args)[1],
+        "gate_kind": gate_config(name, args)[0], "gate_params": gate_config(name, args)[1],
+        "gate_models": e.get("gate_models"), "gate_licence": e.get("gate_licence"),
+        "raw_ts": bool(obs["raw_ts"]),
         "endpoint_rules_s": [args.rule1, args.rule2, args.rule3] if e["type"] == "sherpa" else None,
         "pacing": "real-time wall clock, 10 ms blocks, absolute schedule",
         "items": [i["id"] for i in items], "kind": items[0]["kind"],
@@ -669,10 +733,14 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
 
     transcript = {"run_id": rid, "events": obs["texts"], "ext": obs["ext"], "raw": obs["raw"],
                   "end_reasons": obs["end_reasons"]}
+    for k in ("raw_ts", "graw", "gate"):
+        if obs.get(k):
+            transcript[k] = obs[k]
+    ref_for_gate = ref_spans_for_gate = None
     if obs["end_reasons"]:
         rec["end_reasons"] = {k: sum(1 for x in obs["end_reasons"] if x[1] == k) for k in ("silence", "forced", "eof")}
     if items[0]["kind"] == "speech":
-        ref_words, ref_ends, refs, ref_toks = [], [], [], []
+        ref_words, ref_ends, refs, ref_toks, ref_spans = [], [], [], [], []
         off = 0.0
         for _ in range(long_loops):
             for i in items:
@@ -680,6 +748,7 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
                 refs.append(ref)
                 ref_words += w
                 ref_ends += [x + off for x in en]
+                ref_spans += ref_word_spans(ref, off)
                 ref_toks += [x for x, _s, _e in ref["words"]]
                 off += len(read_wav16(i["audio_path"])) / 32000.0
         verified = all(refs_tool.verified(r) for r in refs)
@@ -707,6 +776,7 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
             rec["flags"].append("UNDECLARED_REVISIONS")
         rec.update(policy_metrics(obs["texts"], obs["ext"], obs["raw"], ref_words, ref_ends, ref_toks, sc))
         rec["flags"] += policy_flags(rec)
+        ref_for_gate, ref_spans_for_gate = ref_words, ref_spans
         if windows:
             rec.update(drift(windows))
             ser = [(t, r) for t, _c, r in obs["series"] if t > 60]
@@ -723,6 +793,10 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         # the same policy checks as speech rows (engine-stat flags and D47's prefix check)
         rec["flags"] += policy_flags(rec)
         transcript["display"] = sc["display"]
+    if e["type"] == "sherpa":  # (no raw lines = the engine wrote nothing)
+        rec.update(gate_metrics(obs["raw"] or [], obs.get("gate"), ref_for_gate, obs["stats"], fed_s,
+                                obs.get("raw_ts"), ref_spans_for_gate))
+        rec["flags"] += gate_flags(rec)
     if obs["series"]:
         rec["rss_series_mb"] = [[round(t), round(r, 1)] for t, _c, r in obs["series"][:: max(1, len(obs["series"]) // 400)]]
     tp = os.path.join(private, rid + ".transcript.json")
@@ -788,6 +862,186 @@ def policy_flags(rec):
         fl.append("FROZEN_CONFLICT")
     if es.get("punct_mismatch"):
         fl.append("PUNCT_MISMATCH")
+    return fl
+
+
+# Attribution of a held word by time (README.md "Music gate"): a held engine word
+# paired on the WER path with a reference word counts against that word only if
+# its first token lies within [ref start - ATTR_PRE_S, ref end + ATTR_POST_S]; a
+# held insertion is a SPEECH-TIME insertion if its first token lies within
+# [first ref start - ATTR_PRE_S, last ref end + ATTR_POST_S], else a pad insertion.
+# (First token vs reference start lagged p50 0.36-0.40 s, p95 up to 0.64 s in the
+# build's unrecorded check; tools/gate_replay.py tslag re-measures it.)
+ATTR_PRE_S = 0.5
+ATTR_POST_S = 1.0
+
+
+def gate_words(raw, gate, raw_ts=None, times=False):
+    """Every word the engine wrote, in order: [(normalised word, held)], from
+    each segment's FINAL raw text (its end line), with held = the gate held
+    the raw token the word came from (gate record of that segment, code H).
+    gate None or empty: nothing held (an ungated row). times=True adds a third
+    field, the raw token's first-token time (s): its token span on the end line
+    (raw_ts, parallel to raw), else its gate record's first appearance minus
+    event_gate.FALLBACK_LAG, else None."""
+    recs = {g["seg"]: g for g in (gate or [])}
+    out = []
+    for k, (_t, seg, _a, txt, end) in enumerate(raw):
+        if not end:
+            continue
+        g = recs.get(seg) or {}
+        d = g.get("dec", "")
+        first = g.get("first") or []
+        ts = raw_ts[k] if raw_ts and k < len(raw_ts) else None
+        for j, tok in enumerate(txt.split()):
+            h = j < len(d) and d[j] == "H"
+            t = None
+            if ts and j < len(ts) and ts[j]:
+                t = float(ts[j][0])
+            elif j < len(first) and first[j] is not None:
+                t = round(first[j] / event_gate.SR - event_gate.FALLBACK_LAG, 3)
+            for w in metrics.norm_words(tok):
+                out.append((w, h, t) if times else (w, h))
+    return out
+
+
+def ref_word_spans(ref, off=0.0):
+    """[(start, end)] per normalised reference word, parallel to load_ref's words."""
+    out = []
+    for w, start, end in ref["words"]:
+        for _nw in metrics.norm_words(w):
+            out.append((float(start) + off, float(end) + off))
+    return out
+
+
+def held_attribution(ops, hyp, held, times, ref_words, ref_spans):
+    """Split the held words on the WER path (ops from metrics.align_ops) into:
+    ref   held '=' whose time fits its reference word (a reference word lost)
+    sub   held 's' whose time fits its reference word (a reference word lost,
+          shown wrong without the gate)
+    ins_speech / ins_pad   held words with no time-consistent reference
+          partner, inside / outside the reference speech span
+    reattributed   pairs the time check moved (a held '='/'s' too far from
+          its reference word became an insertion, or a held insertion with the
+          same word and a fitting time took over a reference word whose
+          '=' partner did not fit: the pad-copy case)
+    Without times or reference spans every pair counts as on the path."""
+    n = {"ref": 0, "sub": 0, "ins_speech": 0, "ins_pad": 0, "reattributed": 0}
+    have = ref_spans is not None and len(ref_spans) == len(ref_words)
+    span = (ref_spans[0][0] - ATTR_PRE_S, ref_spans[-1][1] + ATTR_POST_S) if have and ref_spans else None
+
+    def fits(r, h):
+        t = times[h]
+        return not have or t is None or ref_spans[r][0] - ATTR_PRE_S <= t <= ref_spans[r][1] + ATTR_POST_S
+
+    def ins(h):
+        t = times[h]
+        n["ins_pad" if span is not None and t is not None and not span[0] <= t <= span[1] else "ins_speech"] += 1
+    free = []      # reference words whose '=' partner did not fit in time
+    loose = []     # held insertions (and moved pairs), candidates for a free reference word
+    for op, r, h in ops:
+        if h is None or not held[h]:
+            if op == "=" and h is not None and not fits(r, h):
+                free.append(r)
+            continue
+        if op in "=s" and fits(r, h):
+            n["ref" if op == "=" else "sub"] += 1
+        elif op in "=s":
+            n["reattributed"] += 1
+            loose.append(h)
+            if op == "=":
+                free.append(r)
+        else:
+            loose.append(h)
+    for h in loose:
+        took = None
+        for r in free:
+            if have and ref_words[r] == hyp[h] and fits(r, h):
+                took = r
+                break
+        if took is not None:
+            free.remove(took)
+            n["ref"] += 1
+            n["reattributed"] += 1
+        else:
+            ins(h)
+    return n
+
+
+def gate_metrics(raw, gate, ref_words, stats, fed_s, raw_ts=None, ref_spans=None):
+    """Gate figures for one row (README.md "Music gate"). Computed for every
+    sherpa row with raw lines, gated or not, so an ungated control row carries
+    the same ungated figures (raw_wer, gate_engine_words).
+
+    HELD WORDS DURING SPEECH (the gate's cost): the engine's words (gate_words:
+    every segment's final raw text, normalised as for WER) are aligned with the
+    reference words by metrics.align_ops (the same Levenshtein path WER uses),
+    and each held word is attributed by time (held_attribution; raw_ts /
+    the gate records give the word's first-token time, ref_spans the
+    reference word times). gate_held_ref_words: held EQUAL partners;
+    gate_held_sub_words: held substitution partners; their sum,
+    gate_held_lost_words (share gate_held_lost_share), is the reference words
+    the patron lost to a hold, G1's numerator. gate_held_ins_speech_words:
+    held words with no reference partner inside the reference speech span
+    (reported as cost, e.g. a split word); gate_held_ins_pad_words: outside
+    it (a mix's music-only pads: the holds the gate exists for);
+    gate_held_ins_words is their sum and gate_held_reattributed counts pairs
+    the time check moved. raw_wer is the WER of the engine's words with
+    nothing held (the display's WER without a gate, before punctuation).
+    Release delay: per shown word, the audio time it entered the gated text
+    minus its first appearance."""
+    words = gate_words(raw, gate, raw_ts, times=True)
+    hyp = [w for w, _h, _t in words]
+    held = [h for _w, h, _t in words]
+    times = [t for _w, _h, t in words]
+    gated = bool(gate) or bool(stats.get("gate_kind"))
+    out = {"gate_engine_words": len(hyp), "gate_held_words": sum(held) if gated else None}
+    if gated:
+        dl = []
+        codes = {}
+        for g in gate or []:
+            for c, f, r in zip(g["dec"], g.get("first") or [None] * len(g["dec"]), g.get("rel") or [None] * len(g["dec"])):
+                codes[c] = codes.get(c, 0) + 1
+                if r is not None and f is not None:
+                    dl.append((r - f) / event_gate.SR)
+        out["gate_codes"] = codes
+        out["gate_release_delay_s"] = summarise_lags(dl)
+        out["gate_release_delays_ms"] = [round(x * 1000) for x in dl if x > 0.0005]
+        # gate CPU: the child's main-thread CPU time in the gate (gate_cpu_s, thread_time; the
+        # scorer runs at 1 thread inline), the G3 bar's quantity; gate_s is wall time, the
+        # basis of engine_compute_s. Rows from before gate_cpu_s have no core-s figure.
+        out["gate_s"] = stats.get("gate_s")
+        out["gate_cpu_s"] = stats.get("gate_cpu_s")
+        out["gate_core_s_per_audio_s"] = round(stats["gate_cpu_s"] / fed_s, 4) if stats.get("gate_cpu_s") is not None else None
+        out["gate_wall_s_per_audio_s"] = round(stats["gate_s"] / fed_s, 4) if stats.get("gate_s") is not None else None
+        out["gate_order_violation"] = stats.get("gate_order_violation")
+        out["gate_span_miss"] = stats.get("gate_span_miss")
+        out["gate_units"] = {"vad_frames": stats.get("gate_vad_frames"), "tag_windows": stats.get("gate_tag_windows")}
+    if ref_words is not None and len(ref_words) * max(1, len(hyp)) <= ALIGN_CELLS_MAX:
+        S, D, I, ops = metrics.align_ops(ref_words, hyp)
+        out["raw_wer"] = round((S + D + I) / len(ref_words), 4) if ref_words else None
+        out["raw_matched_words"] = sum(1 for op, _r, _h in ops if op == "=")
+        if gated:
+            n = held_attribution(ops, hyp, held, times, ref_words, ref_spans)
+            out["gate_held_ref_words"] = n["ref"]
+            out["gate_held_sub_words"] = n["sub"]
+            out["gate_held_lost_words"] = n["ref"] + n["sub"]
+            out["gate_held_ins_speech_words"] = n["ins_speech"]
+            out["gate_held_ins_pad_words"] = n["ins_pad"]
+            out["gate_held_ins_words"] = n["ins_speech"] + n["ins_pad"]
+            out["gate_held_reattributed"] = n["reattributed"]
+            out["gate_held_timed"] = ref_spans is not None and len(ref_spans) == len(ref_words)
+            out["gate_held_ref_share"] = round(n["ref"] / len(ref_words), 5) if ref_words else None
+            out["gate_held_lost_share"] = round((n["ref"] + n["sub"]) / len(ref_words), 5) if ref_words else None
+    return out
+
+
+def gate_flags(rec):
+    fl = []
+    if rec.get("gate_order_violation"):
+        fl.append("GATE_ORDER_VIOLATION")
+    if rec.get("gate_kind") and (rec.get("engine_stats") or {}).get("prefix_violation"):
+        fl.append("GATE_PREFIX_VIOLATION")
     return fl
 
 
@@ -863,6 +1117,36 @@ def score_long(obs, ref_words, ref_ends, loop_s, loops, window_s, lag_window_s=3
     return sc, windows
 
 
+OFFLINE_TOOLS = ("tools/gate_scores.py", "tools/gate_replay.py", "tools/punct_replay.py")
+_RT_LOCK = None
+
+
+def take_realtime_lock():
+    """One harness/run.py at a time on this host, mechanically: an exclusive
+    flock on $CACHE/realtime.lock held for the life of the process (so
+    gate.sh, freeze.sh or a hand-typed run cannot start a second real-time
+    stage beside a running one), and no start while one of the spike's heavy
+    offline tools runs. Returns None, or why it refuses."""
+    global _RT_LOCK
+    os.makedirs(CACHE, exist_ok=True)
+    f = open(os.path.join(CACHE, "realtime.lock"), "a+")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return f"another harness/run.py holds {os.path.join(CACHE, 'realtime.lock')}"
+    me = os.getpid()
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        cl = p.info.get("cmdline") or []
+        if p.info["pid"] != me and cl and "python" in os.path.basename(cl[0]) and \
+                any(x.endswith(t) for x in cl[1:] for t in OFFLINE_TOOLS):
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            f.close()
+            return f"an offline tool is running (pid {p.info['pid']}: {' '.join(cl)[:160]})"
+    _RT_LOCK = f
+    return None
+
+
 def main():
     global HOST, REV, CODE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -880,6 +1164,11 @@ def main():
     ap.add_argument("--punct-mode", choices=list(punct_policy.MODES), default=None,
                     help="punctuation policy for zipformer-en-int8+punct (default every); README.md 'Punctuation modes'")
     ap.add_argument("--punct-opts", default=None, help="policy parameters, e.g. M=1,L=8,H=0.8 (punct_policy.DEFAULTS)")
+    ap.add_argument("--gate-opts", default=None,
+                    help="override parameters of a +gate-* preset, e.g. SV=0.3,D=0.8 (engines/event_gate.py DEFAULTS)")
+    ap.add_argument("--raw-ts", action="store_true",
+                    help="sherpa child: add per-word token-timestamp spans to the raw lines (ungated control for "
+                         "tools/gate_replay.py; changes no other line); gated presets always have them")
     ap.add_argument("--rule1", type=float, default=2.4)
     ap.add_argument("--rule2", type=float, default=1.2)
     ap.add_argument("--rule3", type=float, default=20.0)
@@ -897,7 +1186,15 @@ def main():
                     help="file the running appliance media process's JSON log is appended to; frame drops and encoder "
                          "stops in each run's window are recorded (criterion 3)")
     ap.add_argument("--appliance-log-settle-s", type=float, default=3.0)
+    ap.add_argument("--allow-concurrent", action="store_true",
+                    help="start even while another run.py or an offline spike tool runs (rows will be contended; "
+                         "never for a measurement)")
     args = ap.parse_args()
+
+    if not args.allow_concurrent:
+        why = take_realtime_lock()
+        if why:
+            sys.exit(f"run.py: REFUSING: {why}. Run one real-time stage at a time, and no offline work beside it.")
 
     spike_results = os.path.join(SPIKE, "results")
     if inside(args.out, REPO) and not inside(args.out, spike_results):
@@ -909,6 +1206,7 @@ def main():
         if n not in ENGINES:
             sys.exit(f"run.py: unknown engine {n}")
         punct_config(n, args)  # refuses a bad --punct-opts, or one given to a fixed preset, before anything runs
+        gate_config(n, args)   # refuses a bad --gate-opts, or one given to an engine without a gate
     threads = [int(x) for x in args.threads.split(",") if x]
     items = load_corpus(args.corpus, [x for x in args.items.split(",") if x])
     speech = [i for i in items if i["kind"] == "speech"]
@@ -943,6 +1241,7 @@ def main():
         lag = rec.get("word_lag_s") or {}
         print(f"      lag p50={lag.get('p50')} p95={lag.get('p95')} wer={rec.get('wer')} "
               f"false/10min={rec.get('false_words_per_10min')} cpu={rec['cpu_core_s_per_audio_s']} rtf={rec['rtf']} "
+              f"{'' if rec.get('gate_held_words') is None else 'held=' + str(rec['gate_held_words']) + ' held_ref=' + str(rec.get('gate_held_ref_words')) + ' '}"
               f"rss={rec['peak_rss_mb']} flags={rec['flags']}", file=sys.stderr, flush=True)
     print(jl)
 

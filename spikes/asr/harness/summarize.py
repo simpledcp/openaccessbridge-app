@@ -22,11 +22,21 @@ lag, raw word lag and delta95, per-window p95 range, rewrites, rewrite age,
 screen-reader (stable-prefix) lag, STOP/COMMA/CAP F1 with counts against the
 reference, against the full-context oracle and the oracle's own ceiling, mark
 ratio, and the punctuation model's cost.
+
+Gate (README.md "Music gate"): rows are also grouped by gate configuration;
+"Speech by music level" gives one row per level taken from the SMR in the
+category (clean, +20, +10, +5, 0 dB), with the reference words lost to a hold
+(held equal + substitution partners, time-checked) and the held insertions in
+speech and in the pads beside the shown WER and the ungated WER; the
+non-speech category table adds the engine's own words and the words held; and
+"Gate cost and integrity" gives gate core-s per audio-s (CPU, thread_time),
+gate wall s per audio-s, release delay, decision counts and violations.
 """
 import argparse
 import json
 import math
 import os
+import re
 import sys
 from collections import OrderedDict
 
@@ -68,6 +78,9 @@ def main():
             mode += f", punct {r['punct_mode']}"
             if r.get("punct_params"):
                 mode += " " + ",".join(f"{k}={v}" for k, v in sorted(r["punct_params"].items()))
+        if r.get("gate_kind"):
+            gp = r.get("gate_params") or {}
+            mode += f", gate {r['gate_kind']} " + ",".join(f"{k}={gp[k]}" for k in sorted(gp))
         if "posthoc" in (r.get("label") or ""):
             mode += ", POST-HOC run"
         groups.setdefault((r["engine"], r["threads"], ml, mode), []).append(r)
@@ -107,8 +120,12 @@ def main():
         fw = sum(r["false_words"] for r in ns)
         f10 = fw / ns_s * 600 if ns_s else None
         for r in ns + ly:
-            c = cats.setdefault((eng, thr, ml, mode, r["kind"], r.get("category") or "-"), [0, 0.0, 0])
+            c = cats.setdefault((eng, thr, ml, mode, r["kind"], r.get("category") or "-"), [0, 0.0, 0, None, None])
             c[0] += r["false_words"]; c[1] += r["audio_s"]; c[2] += 1  # noqa: E702
+            if r.get("gate_engine_words") is not None:
+                c[3] = (c[3] or 0) + r["gate_engine_words"]
+            if r.get("gate_held_words") is not None:
+                c[4] = (c[4] or 0) + r["gate_held_words"]
         rev = f"{sum(r['revisions_words'] for r in sp)}/{sum(r['revisions_display'] for r in sp)}" if sp else "-"
         pc = "yes" if sp and all(r["has_punct"] and r["has_mixed_case"] for r in sp) else ("partial" if any(r.get("has_punct") for r in sp) else "no")
         other = [r["host_other_load_cores"] for r in rs if r.get("host_other_load_cores") is not None]
@@ -149,14 +166,18 @@ def main():
     out += freeze_table(groups)
     if cats:
         out += ["", "False words by non-speech category (lyrics = songs with lyrics, reported apart from criterion 5's count):", "",
-                "| engine | thr | media | mode | kind | category | items | audio s | words shown | per 10 min |", "|" + "---|" * 10]
+                "| engine | thr | media | mode | kind | category | items | audio s | words shown | per 10 min | "
+                "engine words (before the gate) | held by the gate |", "|" + "---|" * 12]
         zero = 0
-        for (eng, thr, ml, mode, kind, cat), (w, sec, n) in cats.items():
-            if w == 0 and kind != "lyrics":
+        for (eng, thr, ml, mode, kind, cat), (w, sec, n, ew, hw) in cats.items():
+            if w == 0 and not ew and kind != "lyrics":
                 zero += 1
                 continue
-            out.append(f"| {eng} | {thr} | {ml} | {mode} | {kind} | {cat} | {n} | {sec:.0f} | {w} | {f(w / sec * 600 if sec else None, 1)} |")
-        out += ["", f"Every other (row, non-speech category) pair - {zero} of them - showed 0 words."]
+            out.append(f"| {eng} | {thr} | {ml} | {mode} | {kind} | {cat} | {n} | {sec:.0f} | {w} | {f(w / sec * 600 if sec else None, 1)} | "
+                       f"{'-' if ew is None else ew} | {'-' if hw is None else hw} |")
+        out += ["", f"Every other (row, non-speech category) pair - {zero} of them - showed 0 words, and its engine wrote none "
+                "(or the row predates that count). 'engine words' = the transducer's own final words (normalised), before any gate."]
+    out += gate_tables(groups)
     # per-item detail
     out += ["", "<details><summary>Per item</summary>", "",
             "| engine | thr | media | item | audio s | lag p50 | p95 | WER | false words | core-s/audio-s | RTF | EOF to last text s | load s | pacing late max ms | flags |",
@@ -170,6 +191,114 @@ def main():
                    f"{', '.join(r['flags']) or '-'} |")
     out += ["", "</details>", ""]
     print("\n".join(out))
+
+
+_LEVEL = re.compile(r"SMR (clean|[+-]?\d+(?:\.\d+)? dB)")
+
+
+def music_level(cat):
+    """'speech over music, SMR +10 dB (synthetic mix)' -> '+10 dB'; 'clean'; None when no SMR."""
+    m = _LEVEL.search(cat or "")
+    return m.group(1) if m else None
+
+
+def _level_key(lv):
+    if lv == "clean":
+        return (0, 0.0)
+    try:
+        return (1, -float(lv.split()[0]))
+    except ValueError:
+        return (2, 0.0)
+
+
+def gate_tables(groups):
+    """README.md "Music gate": speech by music level (one row per level, from the
+    SMR in the category) with the gate's cost beside its benefit, for every group
+    with SMR-categorised speech or a gate; and the gate's own cost per group."""
+    out = []
+    lv_rows = []
+    cost_rows = []
+    for (eng, thr, ml, mode), rs in groups.items():
+        sp = [r for r in rs if r["kind"] == "speech"]
+        gated = any(r.get("gate_kind") for r in rs)
+        levels = OrderedDict()
+        for r in sp:
+            lv = music_level(r.get("category"))
+            if lv is not None:
+                levels.setdefault(lv, []).append(r)
+        if levels:
+            levels["all speech"] = sp
+        for lv in sorted(levels, key=lambda x: (9, 0) if x == "all speech" else _level_key(x)):
+            rr = levels[lv]
+            refw = sum(r["ref_words"] for r in rr)
+            err = sum(r["sub"] + r["del"] + r["ins"] for r in rr)
+            raw = [r for r in rr if r.get("raw_wer") is not None]
+            rawerr = sum(r["raw_wer"] * r["ref_words"] for r in raw)
+            rawref = sum(r["ref_words"] for r in raw)
+            dl = [x / 1000.0 for r in rr for x in r.get("display_stable_lags_ms", r.get("word_lags_ms", []))]
+            hr = [r.get("gate_held_ref_words") for r in rr]
+            hrs = sum(x or 0 for x in hr) if gated and all(x is not None for x in hr) else None
+            hs = sum(r.get("gate_held_sub_words") or 0 for r in rr) if gated else None
+            lost = None if hrs is None else hrs + hs
+            his = sum(r.get("gate_held_ins_speech_words") or 0 for r in rr) if gated else None
+            hip = sum(r.get("gate_held_ins_pad_words") or 0 for r in rr) if gated else None
+            lv_rows.append(
+                f"| {eng} | {mode} | {lv} | {len(rr)} | {refw} | {sum(r['matched_words'] for r in rr)} | "
+                f"{f(err / refw * 100 if refw else None, 1)}% | {f(rawerr / rawref * 100 if rawref else None, 1)}% | "
+                f"{'-' if lost is None else f'{lost} ({lost / refw * 100:.2f}%)' if refw else '-'} | "
+                f"{'-' if hrs is None else hrs} / {'-' if hs is None else hs} | "
+                f"{'-' if his is None else his} / {'-' if hip is None else hip} | {f(pct(dl, .5))} / {f(pct(dl, .95))} |")
+        if gated:
+            fed = sum(r["audio_s"] + r["tail_s"] for r in rs)
+            fed_sp = sum(r["audio_s"] + r["tail_s"] for r in sp)
+            # CPU: gate_cpu_s (thread_time), None when any row lacks it; wall: gate_s
+            gc = None if any(r.get("gate_cpu_s") is None for r in rs) else sum(r["gate_cpu_s"] for r in rs)
+            gc_sp = None if any(r.get("gate_cpu_s") is None for r in sp) else sum(r["gate_cpu_s"] for r in sp)
+            gs_sp = sum(r.get("gate_s") or 0 for r in sp)
+            rd = [x / 1000.0 for r in sp for x in (r.get("gate_release_delays_ms") or [])]
+            nrd = sum((r.get("gate_release_delay_s") or {}).get("n") or 0 for r in sp)
+            rd_all = rd + [0.0] * max(0, nrd - len(rd))
+            codes = {}
+            for r in rs:
+                for c, n in (r.get("gate_codes") or {}).items():
+                    codes[c] = codes.get(c, 0) + n
+            viol = sum((r.get("gate_order_violation") or 0) + ((r.get("engine_stats") or {}).get("prefix_violation") or 0)
+                       for r in rs)
+            cost_rows.append(
+                f"| {eng} | {mode} | {f(gc_sp / fed_sp if fed_sp and gc_sp is not None else None, 4)} | "
+                f"{f(gc / fed if fed and gc is not None else None, 4)} | {f(gs_sp / fed_sp if fed_sp else None, 4)} | "
+                f"{f(pct(rd_all, .5))} / {f(pct(rd_all, .95))} / {f(max(rd_all) if rd_all else None)} | "
+                f"{' '.join(f'{c}:{codes[c]}' for c in 'SHNUFEP' if c in codes) or '-'} | {viol} | "
+                f"{sum(r.get('gate_span_miss') or 0 for r in rs)} |")
+    if lv_rows:
+        out += ["", "### Speech by music level (gate cost beside its benefit)", "",
+                "| engine | mode | music level | items | ref words | matched | WER (shown) | WER of the engine's words, nothing held | "
+                "reference words lost to a hold (share) | of which equal / substitution | held insertions in speech / in pads | "
+                "display-stable p50 / p95 |",
+                "|" + "---|" * 12] + lv_rows
+        out += ["", "Music level = the SMR in the item's category (corpus-gate's mixes are SYNTHETIC: speech at −23 dBFS over a "
+                "real instrumental bed, 4 s of bed alone before and after the speech; 'clean' = no bed, digital-silence pads). "
+                "Reference words lost to a hold: the engine's final words aligned with the reference on the WER path "
+                "(harness/run.py gate_metrics), each held word attributed by time (held_attribution): a reference word whose "
+                "equal OR substitution partner was held and whose first token lies within [ref start - 0.5 s, ref end + 1 s]; "
+                "this is G1's numerator. Held insertions are held words with no time-consistent reference partner: inside the "
+                "reference speech span they are a cost reported beside it (e.g. a split word), in the pads (e.g. a mix's "
+                "music-only 4 s) they are the holds the gate is for. 'WER of the engine's "
+                "words, nothing held' is the same alignment with no gate (punctuation aside); compare it with 'WER (shown)'. "
+                "References are machine drafts unless the row says otherwise."]
+    if cost_rows:
+        out += ["", "### Gate cost and integrity", "",
+                "| engine | mode | gate core-s / audio-s (speech) | (all rows) | gate wall s / audio-s (speech) | "
+                "release delay p50 / p95 / max s (speech) | decisions | prefix + order violations | words without token spans |",
+                "|" + "---|" * 9] + cost_rows
+        out += ["", "Gate core-s / audio-s = the child's own gate compute (scorer, decisions, token spans) as CPU time on its "
+                "main thread (gate_cpu_s, time.thread_time; the scorer runs inline at 1 thread) per second of audio fed: the "
+                "G3 bar's quantity; it is INSIDE the row's process CPU. Gate wall s = the same work's wall time (gate_s), "
+                "inside engine_compute_s (RTF); it includes preemption on the shared CPUs and is not compared with the bar. "
+                "Release delay = audio time a shown word entered the gated text minus its first appearance (0 for most "
+                "words). Decisions (engines/event_gate.py): S speech evidence, H held, N no evidence (shown), U low speech but "
+                "no non-speech evidence (shown), F deadline (shown), E segment end (shown), P evidence pruned (shown)."]
+    return out
 
 
 def _q(q, k):

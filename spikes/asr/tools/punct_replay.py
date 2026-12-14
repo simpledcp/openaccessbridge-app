@@ -520,7 +520,8 @@ def cmd_verify(a):
             if not tj.get("raw"):
                 print(f"  skip {r['run_id']}: no raw events")
                 continue
-            raw_lines = [tuple(x) for x in tj["raw"]]
+            # a gated run drove its policy with the gated text (graw), not the raw text
+            raw_lines = [tuple(x) for x in (tj["graw"] if "graw" in tj else tj["raw"])]
             reasons = {x[0]: x[1] for x in tj["end_reasons"]} if tj.get("end_reasons") else None
             texts, ext, pol = replay(raw_lines, r["punct_mode"], r["punct_params"], model, reasons)
             want = [(s, f, x) for _t, s, f, x in tj["events"]]

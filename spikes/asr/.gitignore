@@ -13,6 +13,8 @@
 !/fetch.sh
 !/baseline.sh
 !/freeze.sh
+!/fetch_gate_corpus.sh
+!/gate.sh
 !/engines/
 !/harness/
 !/tools/
@@ -20,6 +22,8 @@
 !/engines/sherpa_engine.py
 !/engines/whisper_engine.cpp
 !/engines/punct_policy.py
+!/engines/event_gate.py
+!/engines/gate_scorer.py
 /harness/*
 !/harness/run.py
 !/harness/metrics.py
@@ -27,8 +31,12 @@
 !/harness/summarize.py
 !/harness/rescore.py
 !/harness/test_punct_metrics.py
+!/harness/test_gate.py
 /tools/*
 !/tools/refs.py
 !/tools/seed_devhost_corpus.sh
 !/tools/punct_oracle.py
 !/tools/punct_replay.py
+!/tools/mix_gate_corpus.py
+!/tools/gate_scores.py
+!/tools/gate_replay.py

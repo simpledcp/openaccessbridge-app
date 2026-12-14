@@ -44,6 +44,30 @@ Spike diagnostics beyond the protocol above (NOT D47's contract):
     carries the same "reason": a client should start a new line only after a
     silence endpoint (punct_policy.end_reason says how it is told apart).
 
+Gate (D47 "The gate holds back words only when nobody is speaking"; README.md
+"Music gate"), OFF unless --gate-kind is given. With it off, every line is what
+this child printed before the gate existed. With --gate-kind vad|tag|vad+tag
+(--gate-vad PATH, --gate-tagger ARCH:PATH, --gate-labels CSV, --gate-opts,
+--gate-threads, default 1), engines/gate_scorer.py scores the audio as it is
+fed and engines/event_gate.py decides, per raw word, shown or held, from the
+word's token-timestamp span; the punctuation policy is driven with the SHOWN
+words only (a held word never reaches it), so revises:false still holds. The
+engine decodes all audio either way. Its compute (scorer + decisions + token
+spans) is gate_s in stats (wall time) and is INCLUDED in engine_compute_s (so
+in RTF); gate_cpu_s beside it is the same work's CPU time on this thread
+(time.thread_time; the scorer runs inline at --gate-threads 1), the figure
+the gate's CPU bar reads;
+gate on, a block's order is: decode, raw line (if the raw text changed, now
+with p_ms 0 and "ts"), evidence, decisions, then the policy step/tick on the
+gated text with a {"ev":"graw",...} line (the policy's input, same shape as
+raw) when the gated text changed; at a segment end: raw end line,
+{"ev":"gate","seg":N,"a":S,"n":..,"dec":"SSH..","first":[...],"at":[...],
+"rel":[...],"held":[[j,"WORD"],...]} (one code per raw word, times in
+samples; event_gate.py has the codes), then the policy's final text and the
+graw end line (none when every word was held). --raw-ts alone adds "ts"
+([[t0, t1] per word, absolute audio s, or null]) to the raw lines and changes
+nothing else, so an ungated control can be replayed with gate placement.
+
 This is a SPIKE child, not D47's engine-child contract: it is Python, so its
 CPU includes a Python loop waking every 10 ms that a C product child would not
 pay, and its stdout lines (ev/seg/final/text) are not D47's shape (t, revises,
@@ -62,6 +86,7 @@ import sherpa_onnx
 
 # python -I does not put the script's directory on sys.path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import event_gate  # noqa: E402
 import punct_policy  # noqa: E402
 
 
@@ -85,12 +110,29 @@ def main():
     ap.add_argument("--rule2", type=float, default=1.2, help="endpoint: trailing silence (s) after some text")
     ap.add_argument("--rule3", type=float, default=20.0, help="endpoint: max segment length (s)")
     ap.add_argument("--block-ms", type=int, default=10)
+    ap.add_argument("--raw-ts", action="store_true", help="add per-word token-timestamp spans to the raw lines")
+    ap.add_argument("--gate-kind", choices=list(event_gate.KINDS), default="", help="turn the gate on (default off)")
+    ap.add_argument("--gate-opts", default="", help="gate parameters, e.g. SV=0.5,PRE=0.6,D=1 (event_gate.DEFAULTS)")
+    ap.add_argument("--gate-vad", default="", help="Silero VAD .onnx (kinds vad, vad+tag)")
+    ap.add_argument("--gate-tagger", default="", help="ARCH:PATH, ARCH ced|zipformer (kinds tag, vad+tag)")
+    ap.add_argument("--gate-labels", default="", help="the tagger's class_labels_indices.csv")
+    ap.add_argument("--gate-threads", type=int, default=1, help="tagger num_threads (the VAD runs at 1)")
     a = ap.parse_args()
     mode = a.punct_mode if a.punct_dir else "none"
     try:
         params = punct_policy.parse_opts(mode, a.punct_opts if a.punct_dir else "")
     except ValueError as e:
         ap.error(str(e))
+    gparams = None
+    if a.gate_kind:
+        if a.block_ms != 10:
+            ap.error("the gate needs --block-ms 10 (its replay assumes the 10 ms block grid)")
+        try:
+            gparams = event_gate.parse_opts(a.gate_kind, a.gate_opts)
+        except ValueError as e:
+            ap.error(str(e))
+    elif a.gate_opts or a.gate_vad or a.gate_tagger:
+        ap.error("--gate-opts/--gate-vad/--gate-tagger need --gate-kind")
 
     t0 = time.perf_counter()
     rec = sherpa_onnx.OnlineRecognizer.from_transducer(
@@ -128,6 +170,16 @@ def main():
         return o.split()
 
     policy = punct_policy.make(mode, model if punct else None, params)
+    scorer = None
+    if gparams is not None:
+        import gate_scorer
+        scorer = gate_scorer.Scorer(a.gate_kind, gparams, a.gate_vad, a.gate_tagger, a.gate_labels, a.gate_threads)
+        if hasattr(scorer, "tag"):
+            scorer.tag.probs(np.zeros(scorer.tag.win, dtype=np.float32))  # warm-up; each window uses a fresh stream
+        gate = event_gate.Gate(a.gate_kind, gparams, scorer.sources_for_gate(a.gate_kind, gparams))
+        out({"ev": "ready", "load_s": round(time.perf_counter() - t0, 3), "revises": policy.revises,
+             "punct_mode": mode, "punct_params": params, "gate_kind": a.gate_kind, "gate_params": gparams})
+        return run_gated(a, rec, s, policy, mode, params, pc, scorer, gate, gparams)
     out({"ev": "ready", "load_s": round(time.perf_counter() - t0, 3), "revises": policy.revises,
          "punct_mode": mode, "punct_params": params})
 
@@ -152,6 +204,8 @@ def main():
              "p_ms": round((pc["s"] - p_s0) * 1000, 3)}
         if end:
             o.update(reason=reason, seg_s=round((samples - seg_start) / 16000, 3))
+        if a.raw_ts:
+            o["ts"] = spans_of(rec, s, txt)
         out(o)
 
     def result():
@@ -212,6 +266,160 @@ def main():
           "engine_compute_s": round(decode_s + pc["s"], 4), "punct_mode": mode, "punct_params": params}
     st.update(policy.stats())
     out(st)
+
+
+def spans_of(rec, s, txt):
+    """Per-word [t0, t1] (absolute audio s of the word's first and last token,
+    1 ms) for the recogniser's current result, or None when the token grouping
+    does not reproduce txt's words (the gate then places those words at
+    first appearance - event_gate.FALLBACK_LAG)."""
+    words, spans = event_gate.group_tokens(rec.tokens(s), rec.timestamps(s), rec.start_time(s))
+    return spans if words == txt.split() else None
+
+
+def run_gated(a, rec, s, policy, mode, params, pc, scorer, gate, gparams):
+    """The main loop with the gate on (module docstring: the order of a block)."""
+    decode_s = gate_s = gate_cpu_s = 0.0   # gate_s wall (engine_compute_s basis); gate_cpu_s this thread's CPU
+    n_decode = 0
+    seg = 0
+    prev = ""
+    gprev = []
+    samples = 0
+    seg_start = 0
+    last_change = 0
+    spans = None
+    span_miss = 0
+    blk = 16000 * a.block_ms // 1000 * 2
+
+    def emit(ems, reason=None):
+        for e in ems:
+            o = {"ev": "text", "seg": seg, "final": e["final"], "text": e["text"], "stable": e["stable"]}
+            if e["final"] and reason:
+                o["reason"] = reason
+            out(o)
+
+    def raw_line(txt, end, sp, reason=None):
+        o = {"ev": "raw", "seg": seg, "a": samples / 16000, "raw": txt, "end": end, "p_ms": 0.0}
+        if end:
+            o.update(reason=reason, seg_s=round((samples - seg_start) / 16000, 3))
+        o["ts"] = sp
+        out(o)
+
+    def graw_line(words, end, p_s0, reason=None):
+        o = {"ev": "graw", "seg": seg, "a": samples / 16000, "raw": " ".join(words), "end": end,
+             "p_ms": round((pc["s"] - p_s0) * 1000, 3)}
+        if end:
+            o["reason"] = reason
+        out(o)
+
+    def new_spans(txt):
+        nonlocal span_miss
+        g0, c0 = time.perf_counter(), time.thread_time()
+        sp = spans_of(rec, s, txt) if txt else []
+        if sp is None:
+            span_miss += 1
+        return sp, time.perf_counter() - g0, time.thread_time() - c0
+
+    def finish(txt, sp, reason):
+        """A non-empty segment ended at `samples`: the gate's last decisions, then the policy's."""
+        nonlocal seg, gate_s, gate_cpu_s
+        raw_line(txt, True, sp, reason)
+        g0, c0 = time.perf_counter(), time.thread_time()
+        gate.update(txt.split(), sp, samples)
+        r = gate.end(samples)
+        gate_s += time.perf_counter() - g0
+        gate_cpu_s += time.thread_time() - c0
+        out(dict({"ev": "gate", "seg": seg, "a": samples / 16000}, **r))
+        shown = [w for w, c in zip(txt.split(), r["dec"]) if c in event_gate.SHOWN]
+        if shown:
+            p_s0 = pc["s"]
+            emit(policy.end(" ".join(shown), samples / 16000, reason), reason)
+            graw_line(shown, True, p_s0, reason)
+        seg += 1
+
+    rd = sys.stdin.buffer
+    while True:
+        b = rd.read(blk)
+        if not b:
+            break
+        x = np.frombuffer(b[: len(b) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
+        samples += len(x)
+        s.accept_waveform(16000, x)
+        d0 = time.perf_counter()
+        while rec.is_ready(s):
+            rec.decode_stream(s)
+            n_decode += 1
+        decode_s += time.perf_counter() - d0
+        r = rec.get_result(s)
+        txt = (r if isinstance(r, str) else r.text).strip()
+        if txt != prev:
+            spans, dt_, dc_ = new_spans(txt)
+            gate_s += dt_
+            gate_cpu_s += dc_
+            raw_line(txt, False, spans)
+            g0, c0 = time.perf_counter(), time.thread_time()
+            gate.update(txt.split(), spans, samples)
+            gate_s += time.perf_counter() - g0
+            gate_cpu_s += time.thread_time() - c0
+            prev = txt
+            last_change = samples
+        g0, c0 = time.perf_counter(), time.thread_time()
+        for u in scorer.feed(x):
+            gate.add_unit(*u)
+        gate.tick(samples)
+        g = gate.gated()
+        gate_s += time.perf_counter() - g0
+        gate_cpu_s += time.thread_time() - c0
+        if g != gprev:
+            p_s0 = pc["s"]
+            emit(policy.step(" ".join(g), samples / 16000))
+            graw_line(g, False, p_s0)
+            gprev = g
+        else:
+            emit(policy.tick(samples / 16000))
+        if rec.is_endpoint(s):
+            if txt:
+                reason = punct_policy.end_reason((samples - seg_start) / 16000, (samples - last_change) / 16000,
+                                                 a.rule2, a.rule3)
+                finish(txt, spans, reason)
+            rec.reset(s)
+            seg_start = samples
+            prev = ""
+            gprev = []
+            spans = None
+    s.input_finished()
+    d0 = time.perf_counter()
+    while rec.is_ready(s):
+        rec.decode_stream(s)
+        n_decode += 1
+    decode_s += time.perf_counter() - d0
+    r = rec.get_result(s)
+    txt = (r if isinstance(r, str) else r.text).strip()
+    if txt:
+        if txt != prev:
+            spans, dt_, dc_ = new_spans(txt)
+            gate_s += dt_
+            gate_cpu_s += dc_
+        finish(txt, spans, "eof")
+    gs = gate.stats()
+    st = {"ev": "stats", "audio_s": round(samples / 16000, 3), "decode_s": round(decode_s, 4),
+          "n_decode": n_decode, "punct_s": round(pc["s"], 4), "n_punct": pc["n"],
+          "punct_ms_max": round(pc["max"] * 1000, 3),
+          "punct_in_words_mean": round(pc["words"] / pc["n"], 2) if pc["n"] else None,
+          "punct_in_words_max": pc["wmax"],
+          "engine_compute_s": round(decode_s + pc["s"] + gate_s, 4),
+          "engine_compute_basis": "decode + punctuation + gate",
+          "punct_mode": mode, "punct_params": params,
+          "gate_kind": a.gate_kind, "gate_params": gparams, "gate_s": round(gate_s, 4),
+          "gate_cpu_s": round(gate_cpu_s, 4), "gate_cpu_basis": "thread_time of the child's main thread "
+          "(the scorer runs inline at --gate-threads 1)" if a.gate_threads == 1 else
+          "thread_time of the main thread only: UNDERCOUNTS onnxruntime worker threads at --gate-threads > 1",
+          "gate_model_s": round(scorer.s, 4), "gate_model_cpu_s": round(scorer.cpu_s, 4), "gate_span_miss": span_miss}
+    st.update({"gate_" + k: v for k, v in scorer.counts().items()})
+    st.update({"gate_" + k: v for k, v in gs.items()})
+    st.update(policy.stats())
+    out(st)
+
 
 if __name__ == "__main__":
     main()

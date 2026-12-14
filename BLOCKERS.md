@@ -202,7 +202,19 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   `zipformer-en-int8+punct-phase1-fast` (M=0 L=8 H=0.8 s, fallback), both
   capitalising a segment's first word after a silence endpoint. Its
   punctuation quality is re-judged in Phase 1 on the licensed corpus, against
-  human-verified punctuation and casing (D47 budget section).
+  human-verified punctuation and casing (D47 budget section). **The music gate
+  is built and measured on the dev host, not decided** (2026-12-13,
+  `spikes/asr/BASELINE.md` "Music gate"): on real score, effects and crowd
+  recordings and synthetic dialogue-over-music mixes, the ungated primary
+  already met criterion 5 by one word's margin (1 word in 645 s), so the
+  gate's benefit is unmeasured there; a gate would use the `+gate-vad`
+  preset (SV=0.5, PRE=0.6, POST=0.3, D=1.6), which held 0 reference words at
+  0.025 core-s per audio-second and, at D=1.6, held that one false word
+  [M, dev host, unverified refs]. POST and D were chosen post hoc on the
+  same corpus, D=1.6 for that very word. None of that material is film
+  audio or a real HI feed. Whether Phase 1 keeps a gate is the owner's call;
+  the owner asked for the 1.6 s deadline and its commit, not for a gate to
+  be adopted.
 - **Needed — target hardware:** an Intel N100 mini-PC, idle except for the
   appliance, to run each shortlisted model beside 2× opusenc at 10 ms (D25),
   Pion SRTP fan-out to 100 clients (the D11 cap of Low-Cost Replacement, the
@@ -276,7 +288,12 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   missing from the harness: a spin-free CPU figure (sherpa-onnx 2.0.4 exposes
   no spin control), a C engine child, the Pion and WebSocket load generators,
   and any confidence output; criterion 3 remains a proxy. Phase 1 also needs
-  a named music/audio-event gate, which does not exist yet. The punctuation
+  a named music/audio-event gate that holds words back only when no speech is
+  detected (music alone never drops words; D47). It is built in the spike's
+  engine child and measured on the dev host (`spikes/asr/gate.sh`; status
+  above); the material that would show its benefit (score at film levels,
+  effects under dialogue, a real HI mix) is part of the licensed corpus and
+  of B3. The punctuation
   freeze policy is built, measured on the dev host and selected (the two
   presets above; dev-host confirmation run: `spikes/asr/freeze.sh adopted`).
   The reference workflow does not yet verify punctuation and casing:

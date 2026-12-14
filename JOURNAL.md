@@ -1866,3 +1866,73 @@ looped. Phase 1 re-judges punctuation on licensed audio with human-verified
 punctuation and casing. Nothing here was measured on an N100, where the
 primary's latency margin is thin enough [E] that the faster setting runs
 beside it.
+
+## A gate with nothing to hold: the music gate (D47)
+
+D47 wanted a music and audio-event gate before Phase 1, so that a transducer
+writing words over a film score would not put them in front of a deaf
+patron. On 2026-12-13 the owner agreed what such a gate may do: film score
+runs under most dialogue, so music alone is never a reason to drop a word.
+The gate may hold back only words written while nobody is speaking, it
+decides what is shown rather than what the engine hears, it shows a word if
+it has not decided in time, and it never changes text already on screen.
+
+### What was tried
+
+The gate was built inside the spike's engine child, so its delay and CPU
+land in the same figures as the engine's. For each word the transducer
+writes it decides once, shown or held, and holds only when every detector
+has finished with the word and none heard speech. Four detector setups were
+offered: a voice-activity detector (Silero), two sound taggers, and the
+detector with a tagger. A new test corpus put real music, effects, crowd
+and songs beside synthetic mixes of three speech clips over three music beds,
+from no music down to music as loud as the speech. The decision rule, with
+the owner's priority that dialogue is not lost written first, was fixed
+before any of that audio was run, as it was for the freeze policy.
+
+### What it showed [M, dev host, unverified machine refs]
+
+There was almost nothing to hold. Ungated, the primary wrote one word on
+645 seconds of real score, effects and crowd, and none in the music-only
+lead-ins of the mixes. That is 0.93 false words per 10 minutes, under
+criterion 5's limit of 1 — by one word, and only because effects and crowd
+produced none; score alone was 2.00. So the rule's own outcome applies: the
+ungated transducer already meets criterion 5 on this material, and the
+gate's benefit is unmeasured. The one word was the last of its segment, and
+the gate showed it at its deadline.
+
+What the gate would cost is clearer. The configuration the rule names, the
+voice detector with a slightly wider window after each word, held none of
+the 1,240 reference words at any music level, left WER and lag exactly as
+ungated, and used about 0.025 core-seconds per audio-second. The narrower
+window that was then the preset's default held 1 of 141 and 3 of 107 words
+at 0 dB in replay, so the measured result belongs to the wider window only. It held
+10 of 181 sung words, which D47 already discloses as a loss.
+
+### What it is not
+
+None of this is film audio or a real HI feed: a cinema HI mix is
+dialogue-weighted and processed in ways three clips over three beds are not,
+and there is no real HI capture yet (B3). Every reference is a machine draft,
+the configuration was chosen on part of the same corpus, and a single extra
+word would have flipped criterion 5. Whether Phase 1 carries a gate at all is
+the owner's call, and the owner had not then seen these results.
+
+### A longer deadline, chosen after the fact [M, dev host, unverified machine refs]
+
+The owner saw these results and asked for one change: "try the 1.6 s fix,
+then commit". The one false word had been shown because nothing could close
+it in time: a lone word can be held only once the recogniser decides the
+sentence has ended, which takes at least 1.2 seconds of quiet and here took
+1.63, while the gate's deadline was 1 second. With the deadline at 1.6
+seconds, a replay and then a real-time run held that word, so nothing at all
+was shown on the 645 seconds of score, effects and crowd. Dialogue was
+untouched: no reference word held, no lag added, the same small CPU cost.
+Four more sung words were held. The preset now is the configuration
+measured.
+
+This was chosen after seeing the data, and the only thing it is shown to
+fix is the word it was chosen to fix. It says nothing new about film audio
+or a real HI feed, and by the rule written beforehand the gate's benefit is
+still unmeasured. The owner asked for the fix and the commit, not for a gate
+to be adopted.
