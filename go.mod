@@ -4,13 +4,13 @@ go 1.26
 
 require (
 	github.com/coder/websocket v1.8.15
+	github.com/pion/dtls/v3 v3.1.5
+	github.com/pion/logging v0.2.4
 	modernc.org/sqlite v1.53.0
 )
 
 require (
 	github.com/pion/datachannel v1.6.2 // indirect
-	github.com/pion/dtls/v3 v3.1.5 // indirect
-	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/mdns/v2 v2.1.0 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
 	github.com/pion/rtcp v1.2.17 // indirect

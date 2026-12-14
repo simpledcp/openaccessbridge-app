@@ -327,6 +327,24 @@ func TestInvariant_MediaPortsMatchTheFirewallRange(t *testing.T) {
 	}
 }
 
+// TestInvariant_TheLoadGeneratorDoesNotShip: cmd/patron-loadgen acts as a
+// hundred phones against an appliance (D47 Phase 1). It is a dev tool for a
+// separate machine, and an appliance that carried it could be turned on its
+// own patron surface. Neither the image's build loop nor `make build` may
+// name it; `make loadgen` builds it on purpose.
+func TestInvariant_TheLoadGeneratorDoesNotShip(t *testing.T) {
+	root := repoRoot(t)
+	docker := readFile(t, filepath.Join(root, "deploy", "docker", "Dockerfile"))
+	if strings.Contains(docker, "patron-loadgen") {
+		t.Error("the container image builds patron-loadgen: a load generator must not ship on the appliance")
+	}
+	for _, line := range strings.Split(readFile(t, filepath.Join(root, "Makefile")), "\n") {
+		if strings.HasPrefix(line, "BINARIES") && strings.Contains(line, "patron-loadgen") {
+			t.Error("Makefile BINARIES names patron-loadgen: `make build` would put it in the appliance's bin/")
+		}
+	}
+}
+
 // TestInvariant_BothPinnedIdentityHalvesReachTheGuard: §8.5's wrong-room guard
 // compares two pinned facts, and production supplied one. The setup wizard
 // collected the screen name, the §10.5 record stored it, the ACSP machine

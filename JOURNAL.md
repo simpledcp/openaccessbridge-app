@@ -1936,3 +1936,130 @@ fix is the word it was chosen to fix. It says nothing new about film audio
 or a real HI feed, and by the rule written beforehand the gate's benefit is
 still unmeasured. The owner asked for the fix and the commit, not for a gate
 to be adopted.
+
+## A hundred phones that are not phones: the patron load generator (D47)
+
+D47 Phase 1 has to run the ASR engine on an N100 beside the appliance at its
+worst patron load: Pion encrypting audio to 100 WebRTC clients, the D11 cap
+of Low-Cost Replacement, and the core writing captions to as many WebSocket
+clients. Step 6 of the Phase 1 procedure said that load generator did not
+exist. It now does, as `cmd/patron-loadgen`, a dev tool that is not in the
+image or in `make build`.
+
+### What was tried
+
+The tool plays N patrons. Each one does what a phone that scanned the QR
+code does: the join URL and its session cookie, the page and its assets, an
+audio peer through `/api/audio/ws` (offer, trickled candidates, the answer
+relayed through core to media, ICE, DTLS, SRTP), and a caption socket. So
+the appliance does the per-client work a phone causes, and nothing is
+relaxed for it: a cap or a refusal it meets is reported, not worked around.
+It then counts what the clients actually receive — packets, loss, arrival
+gaps, how far apart the same packet reaches different clients, caption
+messages — and reports its own CPU, never the appliance's. A review of the
+first version found eight ways it was easier on the appliance than a phone
+or miscounted; the one that mattered most was the cipher. The generator
+answers DTLS as the server, so it chooses the SRTP profile, and pion's
+default chooses AES-256-GCM, cheaper than the AES_CM_128_HMAC_SHA1_80 a
+browser asks for. It now offers a phone's order, loads the page, offers mDNS
+candidates from another machine, and leaves a refused patron waiting, as the
+page does.
+
+Then it ran against a scratch instance of the appliance on the dev host, with
+its own config, sockets and loopback ports, pinned to CPUs 0–7, and the
+generator pinned to 8–11. Those four are the hyper-thread twins of 2–5, so
+the two sides shared physical cores. Another appliance instance was running
+on the host throughout. Runs: 100 audio + 100 caption clients for 11
+minutes, once split evenly between the HI and AD feeds and once all on HI;
+101 of each against the cap of 100; 100 patrons joining at once; and a
+rehearsal of step 6 with the Zipformer primary run idle and then under load.
+
+### What it showed [M, dev host: i7-5820K, generator on the appliance's host, not the N100]
+
+At the cap the load held. All 100 audio clients connected in every run and
+none lost a packet: about 67,000 per client per 11-minute run, all 10 ms
+Opus, with pion's own statistics agreeing. Packets arrived 10.09 ms apart at
+the median, 12.5–13.3 ms at p99, and never more than 36.2 ms. The same
+packet reached the first and last client 1.7 ms apart at the median with the
+feeds split, and 3.5 ms with all 100 on HI, one fan-out loop instead of two;
+the worst single packet was 22 ms. The 101st audio client and the 101st
+caption client were each refused once at the cap, the audio one with the
+page's "Too many phones" sentence, and nothing else was refused. A patron took 22 ms at the median from
+dialling the audio socket to its first packet, 34 ms at most in the split
+run and 42 ms in the rehearsal (about 18 ms from the offer). When all 100
+joined at once every one connected, in up to 164 ms; that run was flagged
+as the generator scheduling late, so the generator's own delay is inside
+those times, and it had the largest cross-client spread of any run, 31.6 ms.
+
+The report's cipher is worked out from the answer and the two profile lists,
+because pion does not expose the one negotiated: it says AES_CM_128_HMAC_SHA1_80
+for all 100. That was derived, not observed.
+
+Media's own CPU went from about 0.065 cores with a show and no patrons to
+0.50 at 100 encrypted streams, the same with either feed mix; the two
+encoders stayed at 0.069 and core at 0.005. Media's memory was 60–68 MB
+under load, and between runs it settled at 37, 42 and then 46 MB, against
+14 MB before the first patron ever connected; three readings of
+garbage-collected memory neither show nor rule out growth. The media log
+recorded no dropped frame and no encoder stop. It had two warnings: the
+refusal at the cap, and one at shutdown, when the AD feed's fan-out logged
+`reason=encoder_stopped` with no listener attached, a line about the order
+of shutdown that reads like a fault. The scratch firewall logged 72 errors,
+every 30 s from before the first run, because it ran in dry-run on a host
+with forwarding on; none came from load.
+
+Captions: 7,000 messages in the split run, no duplicate and no reconnect, at
+the demo source's rate of about 6 state changes per minute, so the caption
+load was mostly open, quiet connections. Because both ends shared a clock,
+the time from core's cue-out log line to the clients could be measured:
+0.29 ms to the first client and 2.2 ms to the last at the median, 13 ms at
+worst.
+
+The generator used 0.69–0.78 cores of its four, about 3.9 ms of CPU per
+client-second counting audio and caption clients alike, and 66–70 MB. Its
+2.7-core peak in the join storm was a single quarter-second window.
+
+In the rehearsal the step's own check passed: every report window covering
+the two harness rows showed 100 and 100 and no generator flag. The engine
+was unaffected within what two short clips can show:
+
+| Clip | Appliance | Lag p50 / p95 (s) | WER | Core-s per audio-s | RTF |
+|---|---|---|---|---|---|
+| gb1_60 (60 s) | idle | 0.829 / 1.149 | 0.112 | 0.662 | 0.203 |
+| gb1_60 (60 s) | 100 + 100 | 0.832 / 1.151 | 0.112 | 0.693 | 0.210 |
+| jfk (11 s) | idle | 0.870 / 1.309 | 0.136 | 0.653 | 0.202 |
+| jfk (11 s) | 100 + 100 | 0.872 / 1.310 | 0.136 | 0.666 | 0.208 |
+
+[M, dev host, unverified refs.] The under-load rows carry `HOST_CONTENDED`,
+which is the load. `--appliance-log` parsed the media log and read 0 lines
+in every row, idle and loaded: media logs nothing in steady state, so the
+zero means "none logged" and says nothing about whether the log was live.
+
+Things the runs showed about the tool, not yet fixed. Its caption delivery
+delay counts cue-outs in a language no client subscribed to as unmatched,
+which was half of every run's events (es-419). It counts pion's warnings
+without keeping their text: 200 from the peer connection in every run (202
+in one), two per peer, plus 21–130 others per run, mostly from the UDP mux.
+Without the text nobody can say whether they are shutdown noise; keeping the
+message template without its values would. A few
+packets were missed by some clients but not counted lost by any (17 in the
+split run, 48 in the rehearsal, and in the storm one per feed missed by
+every client); they look like joins and leaves at the edges, and were not
+traced.
+
+### What it is not
+
+Nothing here describes the N100. The generator ran on the appliance's own
+host, so no network card, switch or radio was in the path, the mDNS
+candidates a phone and a separate generator offer were off, and caption
+delay was measurable only because there was one clock. The appliance and the
+engine shared eight logical CPUs, twice an N100's four, and the generator
+shared physical cores with both. Media's 0.43 cores for 100 streams is this
+CPU's figure, not one to scale. The ASR comparison is two clips of 11 and
+60 seconds, not step 7's three hours. The caption load is a demo source at
+about 6 changes a minute, not a live transcript, and no figure reaches the
+phone's ear. What the runs establish is that the tool does the patron's
+whole path against the real appliance, counts it consistently with the
+appliance's log and pion's own statistics, and needs well under a core for
+200 clients on this CPU, so a modest second machine can drive the N100. The
+N100 run is still to do, from that second machine.

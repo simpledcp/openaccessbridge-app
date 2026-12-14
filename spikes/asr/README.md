@@ -240,7 +240,8 @@ or against the budget.
     real counter is read with `--appliance-log` (below).
 
     The load does **not** include Pion SRTP fan-out to clients or the core's
-    WebSocket fan-out. Those need the product running; see "Running Phase 1".
+    WebSocket fan-out. Those need the product running and
+    `cmd/patron-loadgen`; see "Running Phase 1", step 6.
 14. **Appliance frame drops** (`--appliance-log FILE`). When the appliance is
     running, its media process logs `audio.encoder.frames_dropped` (field
     `dropped_blocks`, the stream's cumulative `FramesDropped`) and
@@ -250,7 +251,9 @@ or against the budget.
     records new drops per stream and encoder stops during the run, and sets
     `APPLIANCE_FRAMES_DROPPED` or `APPLIANCE_ENCODER_STOPPED`. Drops are
     logged only when they happen, so a zero means "none logged".
-    `lines_in_window` shows whether the log was live.
+    `lines_in_window` counts lines in the row's window; media logs nothing
+    in steady state, so it is 0 under a steady load as well (step 6 rehearsal,
+    2026-12-14) and shows the log was live only when something happened.
 
 ### Engines
 
@@ -652,12 +655,75 @@ What the harness measures toward each criterion:
    `rescore.py` (step 8), so each row gets its oracle and ceiling legs.
 6. **Under load.** Start the appliance with WebRTC clients at the D11 cap
    (100, the largest profile cap and the worst case) and WebSocket fan-out.
-   That load generator does not exist yet: it is Phase 1 work, or run real
-   clients. Capture the media process's log to a file
+   The load generator is `cmd/patron-loadgen` (`make loadgen`; its usage and
+   limits are in `cmd/patron-loadgen/doc.go`). It has run at 100 audio + 100
+   caption clients, over the cap, as a join storm and in a rehearsal of this
+   step, all on the dev host and never on the N100 (JOURNAL.md "A hundred
+   phones that are not phones"). On the appliance: the Low-Cost Replacement
+   profile, then a core restart (`core.log` shows
+   `profile=low_cost_replacement max_clients=100`), the patron listener on
+   the LAN address with admin on 127.0.0.1, the client interface set, and
+   ONE show from `POST /api/admin/session` (issuing another ends it for every
+   client). Copy its `join_url` into `join.url` (mode 0600) on ANOTHER
+   machine on the patron network — phones are other devices; wired, with at
+   least 2 free cores, unpinned — and run there:
+
+   ```sh
+   patron-loadgen --join-url @join.url --webrtc 100 --captions 100 --feeds HI:50,VI-N:50 \
+     --ramp-per-s 5 --duration 0 --iface <nic> --label "N100 step 6, generator on <host>" \
+     --out step6-load.json
+   ```
+
+   `--feeds HI:50,VI-N:50` is a guess at the audience; `--feeds HI` (the
+   default) puts every client in one fan-out loop and is media's worst case
+   for spread, so run it as well if time allows. 100 caption clients because
+   the QR page opens a caption socket on load when the show has captions,
+   even for a patron who only listens (`patron.js` `WANT_CAPTIONS`).
+   Its defaults are a phone's, and the report records each: it offers SRTP
+   profiles in Chrome's and Safari's order, so media should encrypt with
+   AES_CM_128_HMAC_SHA1_80 (`audio.srtp_negotiated_derived` — derived from
+   the answer and the two profile lists, because pion does not expose the
+   negotiated profile; `--srtp pion` offers AES-256-GCM first, which is
+   cheaper, for a comparison run if media is tight); from another machine it
+   offers mDNS `.local` host candidates that media must resolve per peer
+   (`config.mdns` = `gather`; this needs multicast on the patron network, as
+   phones do, and has not been run at 100 against a real media process — a
+   fallback to plain IPs shows as `ice:error` in `audio.pion_log_counts`, so
+   check it and the join times); each patron loads the page, its assets and
+   the caption languages after the QR redirect (`page_loads`); and an audio
+   patron refused at the cap waits, as the page does, instead of re-offering
+   (`idle_after_refusal`).
+
+   Start the harness only after the generator prints `steady:`; a run that
+   never does is not a step 6 run. After the harness finishes, wait at least
+   one report window (60 s) before stopping the generator with Ctrl-C, so the
+   window covering the last row closes first. A harness row counts as under
+   load only if every report window it overlaps shows `audio_connected_min`
+   = 100 and `captions_subscribed_min` = 100 and carries no `GENERATOR_*`
+   flag (checked by hand for now). Under-load rows will carry
+   `HOST_CONTENDED`; that is the load, and expected.
+
+   Capture the media process's log to a file before the ramp
    (`journalctl -fu openaccessbridge-media -o cat > media.log`) and repeat
-   step 5 with `--appliance-log media.log`. **Do not add `--media-load` while
-   the appliance runs:** that would add two more encoders, four in all, not
+   step 5 with `--appliance-log media.log`. Media logs nothing in steady
+   state (no status line; drops only when they happen), so `lines_in_window`
+   is 0 in every row and does not show the log was live: show it from the
+   `webrtc.peer.connected listeners=` lines during the ramp, which should
+   reach 100 across the feed mix. **Do not add `--media-load` while the
+   appliance runs:** that would add two more encoders, four in all, not
    D25's two. Use `--media-load` only when the appliance is not running.
+
+   Record, with the harness results: `step6-load.json` and the generator's
+   stderr; `media.log` and `core.log`; the appliance processes' CPU and RSS
+   from the appliance (`pidstat -p <core,media pids> 10`, or /proc), idle
+   with the show issued and under load, because the report's CPU is the
+   generator's only; `grep avx_vnni /proc/cpuinfo`; and the generator
+   machine's CPU and network path. Caption delivery delay is `null` across
+   machines (no shared clock). The demo caption source publishes about 6
+   states per minute per language, far below a live transcript, and the
+   report says so in `state_changes_per_min`. Media's dev-host cost for 100
+   encrypted streams (about 0.43 cores above idle [M, dev host]) is not an
+   N100 figure; measure it there rather than scale it.
 7. **Long run**, for each surviving model at its chosen thread count, with the
    appliance under the same load as step 6:
    ```sh
@@ -1210,8 +1276,18 @@ so editing a seed cannot change the cache behind its back.
 ## Known limitations of the harness
 
 - It measures to engine output, not to the phone (see Protocol 5).
-- The media load covers the two opusenc encoders only, not Pion SRTP fan-out
+- `--media-load` covers the two opusenc encoders only, not Pion SRTP fan-out
   and not WebSocket fan-out. It cannot drop a frame itself (Protocol 13).
+  The fan-out load comes from `cmd/patron-loadgen` against a running
+  appliance (step 6). The harness does not read its report: whether a row
+  was under load is checked by hand against the report's windows (a
+  `run.py --load-report` is not written).
+- The generator has run only on the dev host, on the same host as the
+  appliance it loaded, so no network was in the path, mDNS candidates were
+  off, and caption delivery delay was measurable only because both ends
+  shared a clock. It drives the demo caption source's rate (about 6 states
+  per minute per language), not a live transcript's, and it measures no
+  glass-to-ear delay.
 - There is no spin control: core-seconds include idle worker threads
   spinning, and so depend on the thread count as well as the model.
 - The sherpa child is Python; its 10 ms loop is in its CPU figure.

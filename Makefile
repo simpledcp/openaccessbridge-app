@@ -18,7 +18,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.
 LDFLAGS := -X github.com/simpledcp/openaccessbridge/internal/buildinfo.Version=$(VERSION) \
            -X github.com/simpledcp/openaccessbridge/internal/buildinfo.Build=$(BUILD_NUMBER)
 
-.PHONY: all build test vet race cover sim soak latency qr-verify clean tidy fmt check \
+.PHONY: all build loadgen test vet race cover sim soak latency qr-verify clean tidy fmt check \
         docker-build docker-save docker-smoke docker-posture docker-up docker-down docker-dev-up docker-dev-down stamp-check
 
 all: check build
@@ -33,6 +33,16 @@ $(BINARIES): export CGO_ENABLED=0
 $(BINARIES): stamp-check
 	@mkdir -p $(BIN)
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/$@ ./cmd/$@
+
+# The D47 Phase 1 patron load generator (cmd/patron-loadgen). A DEV TOOL, not
+# an appliance process: it is deliberately not in BINARIES, so `make build`,
+# the bin/ a running appliance executes and the container image (whose
+# Dockerfile names its four binaries) never carry it. Static and stamped like
+# the rest; override GOOS/GOARCH to build it for the generator machine.
+loadgen: export CGO_ENABLED=0
+loadgen: stamp-check
+	@mkdir -p $(BIN)
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/patron-loadgen ./cmd/patron-loadgen
 
 # A shallow clone counts ONE commit, which stamps a build number that is known
 # and wrong — the failure D32's refusal exists to prevent, and one CI produced

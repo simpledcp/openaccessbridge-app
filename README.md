@@ -69,7 +69,7 @@ docker run --rm -p 8080:8080 -p 8090:8090 ghcr.io/simpledcp/openaccessbridge ope
 ## Layout
 
 ```
-cmd/                     process entrypoints + the acsp-simulator
+cmd/                     process entrypoints + two dev tools: acsp-simulator, patron-loadgen (not shipped)
 internal/
   model/                 shared transient + persisted data shapes (§10)
   logging/               structured observability + redaction guard (§9.4)

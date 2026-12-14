@@ -220,8 +220,13 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   Pion SRTP fan-out to 100 clients (the D11 cap of Low-Cost Replacement, the
   worst case) and WebSocket fan-out, with media and asr sharing cores unpinned
   as they would on the appliance, including a 3 h run at ambient temperature.
-  The Pion and WebSocket load generators do not exist yet; writing them is
-  Phase 1 work. Record `grep avx_vnni /proc/cpuinfo` and the
+  The Pion and WebSocket load generator is `cmd/patron-loadgen` (built
+  2026-12-14). On the dev host it has held 100 audio + 100 caption clients,
+  been refused once at the cap, survived a 100-patron join storm and carried
+  a rehearsal of step 6, all with the generator on the appliance's own host
+  [M, dev host, not the N100]. On the N100 it runs on a separate machine on
+  the patron network (`spikes/asr/README.md` step 6); mDNS candidates and a
+  real network path are untried. Record `grep avx_vnni /proc/cpuinfo` and the
   memory configuration (channels, speed), because the N100's int8 speed
   relative to this host is unknown in both directions. **An N305 as well if
   Nemotron Speech Streaming EN is to be judged**: it measured 1.04 core-s per
@@ -282,13 +287,16 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   `--allow-unverified-refs`, unless it is bound to its audio by sha256 and
   valid, and counted as human-verified only with `tools/refs.py import`
   provenance; lyrics reported apart from criterion 5; the appliance's
-  `FramesDropped` read from the media log (`--appliance-log`, not yet
-  exercised: no appliance ran under the baseline); and an allow-list
+  `FramesDropped` read from the media log (`--appliance-log`; no appliance
+  ran under the baseline, and in the step 6 rehearsal of 2026-12-14 it
+  parsed but read 0 lines, because media logs nothing in steady state, so
+  its zero means "none logged"); and an allow-list
   `.gitignore`, with `run.py` refusing a corpus inside the repo. Still
   missing from the harness: a spin-free CPU figure (sherpa-onnx 2.0.4 exposes
-  no spin control), a C engine child, the Pion and WebSocket load generators,
-  and any confidence output; criterion 3 remains a proxy. Phase 1 also needs
-  a named music/audio-event gate that holds words back only when no speech is
+  no spin control), a C engine child, and any confidence output (the Pion
+  and WebSocket load generator exists as `cmd/patron-loadgen`, outside the
+  harness; the harness does not read its report); criterion 3 remains a
+  proxy. Phase 1 also needs a named music/audio-event gate that holds words back only when no speech is
   detected (music alone never drops words; D47). It is built in the spike's
   engine child and measured on the dev host (`spikes/asr/gate.sh`; status
   above); the material that would show its benefit (score at film levels,
