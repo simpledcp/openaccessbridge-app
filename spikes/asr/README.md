@@ -598,8 +598,10 @@ alongside 2× opusenc at 10 ms (D25) plus WebRTC/WebSocket fan-out load:
    human references, reported next to the 98–99% live-caption norms (FCC
    example 99%, Ofcom NER 98%). Measured with the gate on, and reported
    overall and for dialogue over music at each music level, with the
-   reference words the gate held back during speech counted beside it. **The pass threshold is OPEN. The product
-   owner must set it BEFORE the run** (D47 OPEN item (e)). A threshold chosen
+   reference words the gate held back during speech counted beside it. **The pass threshold is 95% word accuracy
+   (WER ≤ 5%), with the rule around it, set by the owner on 2026-12-14**
+   (D47 item (e), `docs/research/asr-accuracy-threshold.md`); its
+   engineering detail must be fixed BEFORE the run. A threshold chosen
    after seeing the results is not a threshold.
 5. **False words** on a non-speech reel ≤ 1 per 10 minutes after gating. The
    reel covers score, songs with lyrics (reported separately), effects and
@@ -633,8 +635,10 @@ What the harness measures toward each criterion:
    `./fetch.sh --all --seed /media/stick`. Every file is still sha256-checked.
 3. **Corpus.** Build the Phase 1 corpus file with human-verified references.
    Check every reference with `tools/refs.py check`.
-4. **Set the accuracy threshold** (OPEN item (e)) and write it down before
-   step 5.
+4. **Fix the accuracy rule's engineering detail** (D47 item (e); the owner
+   set the rule on 2026-12-14) and write it down before step 5: the music-level
+   bands, the cap on words per film, the declared configurations (k), and
+   Part 2 of the decision line in `docs/research/asr-accuracy-threshold.md`.
 5. **Thread sweep, idle:**
    ```sh
    PY=$ASR_SPIKE_CACHE/venv/bin/python

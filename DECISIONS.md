@@ -1383,10 +1383,15 @@ namespace and real hardware", not "the entire network posture".
 > and (f) as written. The same day the owner adopted `freeze-append` as the
 > punctuation freeze policy for the Phase 1 N100 run ("adopt freeze append"),
 > accepting its reduced punctuation for Phase 1 (budget section). Two
-> sign-offs are still outstanding, and Phase 1 does not start until both are
+> sign-offs were left outstanding, and Phase 1 does not start until both are
 > written down: the accuracy pass threshold (gate item 2,
 > OPEN item (e)) and the brief owner's acceptance of the guardrail #1 reading
-> (gate item 3). The owner also offered a GTX 1080 for the dev host; B9 records
+> (gate item 3). On 2026-12-14 the owner set the threshold,
+> **95% word accuracy (WER ≤ 5%)** ("95% pass mark approved"), from the
+> proposal in `docs/research/asr-accuracy-threshold.md`, and then the rest of
+> that rule as the proposal recommends (item (e)); what remains of (e) is
+> engineering detail fixed with the corpus before the thread sweep. **The
+> guardrail #1 sign-off is still outstanding.** The owner also offered a GTX 1080 for the dev host; B9 records
 > what it is for (reference tooling) and what it is not (evidence for any go
 > criterion — the appliance is a CPU-only N100).
 >
@@ -1427,7 +1432,9 @@ the person who owns it:
    is never advertised as captioning. **Signed 2026-12-11.**
 2. The product owner sets the Phase 1 accuracy pass threshold (OPEN item (e)
    below) **before** any Phase 1 run. A threshold chosen after seeing the results
-   is not a gate. **Open.**
+   is not a gate. **Set 2026-12-14: 95% word accuracy (WER ≤ 5%), with the
+   rule around it** (item (e)); the engineering detail is fixed with the
+   corpus before the thread sweep.
 3. The owner of the brief accepts the guardrail #1 reading below. If that is the
    same person as the product owner, one signature covers both; they stay two
    lines because they are two questions. **Open.**
@@ -2129,7 +2136,8 @@ caption ones.
 
 **OPEN items for the product owner, each with the default this record uses.**
 On 2026-12-11 the owner accepted the defaults for (a), (b), (c), (d) and (f);
-they are decisions now. (e) is still open.
+they are decisions now. On 2026-12-14 the owner set (e); only its engineering
+detail remains.
 
 | # | Decision | Default | Consequence of the default |
 |---|---|---|---|
@@ -2137,7 +2145,7 @@ they are decisions now. (e) is still open.
 | (b) | On by default in Patron-Facing / Low-Cost Replacement? | Allowed by every profile; operator-enable default OFF in Patron-Facing and Low-Cost Replacement, ON in Lab and Booth Diagnostic (profile gating above) | In Patron-Facing and Low-Cost Replacement, v1 serves patrons only after an operator turns it on. |
 | (c) | Hardware SKU | N100; **N305 if Nemotron EN wins Phase 1** | Basis [E, this record's, from the dev-host harness]: Nemotron EN measured 1.04 core-s per audio-second at RTF 0.43 on 2 threads [M, dev host]. If the N100 is 2–2.5× slower than this host (the research's pessimistic track), that becomes ~2.1–2.6 core-s/s at RTF ~0.9–1.1 — over both criterion-2 caps, with little left for media. If the N100 matches this host, it fits. Which holds is unknown in both directions (AVX-VNNI against single-channel memory). |
 | (d) | Native packaging | Pin official prebuilt sherpa-onnx/onnxruntime archives by sha256, mirrored offline (days) | From source instead: about 3–5 more weeks [E]. |
-| (e) | Phase 1 accuracy pass threshold | **Phase 1 does not run until a threshold is recorded.** There is no numeric default. | Nothing is measured on the N100 until the owner writes a number. The result is reported next to the 98–99% live-caption norms (FCC worked example 99%, Ofcom NER 98%) whatever the threshold. |
+| (e) | Phase 1 accuracy pass threshold | **Phase 1 does not run until a threshold is recorded.** There is no numeric default. **Set by the owner 2026-12-14: T = 95% word accuracy (WER ≤ 5%)**, 1 − WER as the harness scores it, pooled over all speech words. Same day, the owner chose the proposal's recommendations for the rest (`docs/research/asr-accuracy-threshold.md`): **every** configuration declared before step 5 is judged, each PASS only if its one-sided lower bound at 1 − 0.05/k (k = the number declared; 99% for up to 5), from resampling whole films, is ≥ 95%; FAIL if the upper bound is below; **UNDECIDED is a no-go, with no extension**; at least **40 films**, a film counting as one source, **three music levels** with at least **12 films** contributing to each; **guards**: each level's point estimate ≥ 90%, and `gate_held_lost_share` ≤ 1% pooled if a gate ships. Scored in clips mode, the only mode the harness can judge this way; continuous running is reported beside it. Still to fix, with the corpus and before step 5 (the thread sweep): the music-level bands and how a person assigns them, the cap on reference words per film, and Part 2 of the decision line (hashes of `metrics.py` and the corpus specification, the bootstrap seed, threads = the lowest count meeting criterion 2). | Nothing is measured on the N100 until the whole rule is written down. The result is reported next to the 98–99% live-caption norms (FCC worked example 99%, Ofcom NER 98%) whatever the threshold. |
 | (f) | Verbatim, or a profanity filter? | Verbatim: no word filter | Real profanity is shown as spoken, and profanity the engine invents is shown too, covered by the "Will contain errors" hint. A filter would silently delete real dialogue. |
 
 **The plan, with gates.** Effort is an estimate [E]: about 10–15 engineer-weeks

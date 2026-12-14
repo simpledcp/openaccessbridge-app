@@ -263,8 +263,12 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   36.303 positioning (voluntary fallback, never advertised as captioning,
   behaviour when an authored track fails) inside the Phase 9 review; CRTC
   2026-98 and Ofcom's primary guidelines, which were never read.
-- **Needed — owner decisions:** the Phase 1 accuracy pass threshold (D47 OPEN
-  item (e)), set before the run — Phase 1 does not run until it is recorded;
+- **Needed — owner decisions:** the Phase 1 accuracy pass rule (D47 OPEN
+  item (e)) was set by the owner on 2026-12-14 — 95% word accuracy, all
+  declared configurations judged, undecided is no-go, 40 films over three
+  music levels, two guards (`docs/research/asr-accuracy-threshold.md`); its
+  engineering detail (level bands, words per film, hashes, seed) is fixed with
+  the corpus before the thread sweep;
   the brief owner's acceptance of D47's guardrail #1 reading. The defaults for
   OPEN items (a)–(d) and (f) were accepted on 2026-12-11.
 - **Offered — a dev-host GPU (GTX 1080, Pascal sm_61, 8 GB), reference tooling

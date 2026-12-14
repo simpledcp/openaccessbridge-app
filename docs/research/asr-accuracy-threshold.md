@@ -1,6 +1,10 @@
 # Phase 1 accuracy threshold: a proposal for D47 item (e)
 
-**Status:** proposal, 2026-12-14, for the product owner. It decides nothing.
+**Status:** proposal, 2026-12-14, for the product owner. On 2026-12-14 the
+owner set T = 95% and then adopted the recommendation below for the rest of
+Part 1 (recorded in D47 (e)), with the bound for k declared configurations
+read as 1 − 0.05/k. The music-level bands, the words-per-film cap and Part 2
+are fixed with the corpus before step 5.
 Labels are those of `docs/research/live-transcription.md`: [M] measured, [P]
 published, [R] repo fact, [E] estimate, [U] unverified. **Every [M] is from the
 dev host (i7-5820K), not the N100. It was scored against machine-drafted
