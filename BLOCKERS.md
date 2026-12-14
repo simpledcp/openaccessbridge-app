@@ -224,8 +224,10 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   2026-12-14). On the dev host it has held 100 audio + 100 caption clients,
   been refused once at the cap, survived a 100-patron join storm and carried
   a rehearsal of step 6, all with the generator on the appliance's own host
-  [M, dev host, not the N100]. On the N100 it runs on a separate machine on
-  the patron network (`spikes/asr/README.md` step 6); mDNS candidates and a
+  [M, dev host, not the N100]. The harness checks each row against the
+  generator's report after the run (`rescore.py --load-report`), and both
+  under-load rows of the rehearsal come out held. On the N100 it runs on a
+  separate machine on the patron network (`spikes/asr/README.md` step 6); mDNS candidates and a
   real network path are untried. Record `grep avx_vnni /proc/cpuinfo` and the
   memory configuration (channels, speed), because the N100's int8 speed
   relative to this host is unknown in both directions. **An N305 as well if
@@ -294,8 +296,11 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   `.gitignore`, with `run.py` refusing a corpus inside the repo. Still
   missing from the harness: a spin-free CPU figure (sherpa-onnx 2.0.4 exposes
   no spin control), a C engine child, and any confidence output (the Pion
-  and WebSocket load generator exists as `cmd/patron-loadgen`, outside the
-  harness; the harness does not read its report); criterion 3 remains a
+  and WebSocket load generator is `cmd/patron-loadgen`, outside the harness;
+  after the run, `rescore.py --load-report` checks each harness row against
+  its report: the load held at 100 + 100 with no generator flag over the
+  row and one report window past it, on the row's host; across two hosts
+  the clock offset is assumed, not measured); criterion 3 remains a
   proxy. Phase 1 also needs a named music/audio-event gate that holds words back only when no speech is
   detected (music alone never drops words; D47). It is built in the spike's
   engine child and measured on the dev host (`spikes/asr/gate.sh`; status

@@ -21,6 +21,17 @@ oracle is computed after the run, so its cost is in no measured figure.
 
 Gate figures (run.gate_metrics: held reference words, raw WER, release delay)
 are recomputed for every sherpa row with raw events, gated or not.
+
+Patron load (README.md "Running Phase 1 on the N100" step 6): with
+--load-report FILE (repeatable; cmd/patron-loadgen's report, written only when
+the generator stops, so after the rows) every row whose engine run overlaps a
+report, every other row of the same harness invocation, and every row run.py
+--load-report declared gets a `load` block and, when the load is not shown to
+have held over the row, LOAD_NOT_HELD / LOAD_NOT_COVERED / LOAD_REPORT_MISMATCH
+/ LOAD_TARGET_UNVERIFIED / LOAD_REPORT_MISSING (harness/load_report.py has
+the rules and the clock basis). A row with none of these is left as it is. A declared report that
+exists at the declared path (absolute, or relative to the row file) is read
+without --load-report.
 """
 import argparse
 import datetime as dt
@@ -30,6 +41,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import load_report  # noqa: E402
 import metrics  # noqa: E402
 import run  # noqa: E402
 
@@ -44,17 +56,45 @@ def main():
     ap.add_argument("--oracle-dir", action="append", default=[],
                     help="directory holding <run_id>.oracle.json from tools/punct_oracle.py (repeatable; "
                          "the transcript's own directory is always searched)")
+    ap.add_argument("--load-report", action="append", default=[],
+                    help="cmd/patron-loadgen JSON report the rows ran under (repeatable; step 6); see harness/load_report.py")
+    ap.add_argument("--load-clock-skew-s", type=float, default=1.0,
+                    help="largest offset assumed between the generator's and the harness host's wall clocks when they are "
+                         "two hosts (check both are NTP-synchronised); unused on one host")
+    ap.add_argument("--load-margin-s", type=float, default=None,
+                    help="load the report must show past each row's end (default: the report's window, 60 s, step 6's wait)")
+    ap.add_argument("--load-require-audio", type=int, default=load_report.REQUIRE["audio"],
+                    help="least audio clients the generator must have been asked for (step 6: %(default)s)")
+    ap.add_argument("--load-require-captions", type=int, default=load_report.REQUIRE["captions"],
+                    help="least caption clients the generator must have been asked for (step 6: %(default)s)")
     ap.add_argument("jsonl", nargs="+")
     a = ap.parse_args()
     items = {i["id"]: i for i in run.load_corpus(a.corpus, [])}
+    attached = iter(load_attachments(a))
     out = open(a.out, "w")
     n = 0
+
+    def emit(r, att):
+        v, how = att
+        if how == "missing":
+            load_report.apply(r, load_report.missing(r))
+        elif v is not None:
+            load_report.apply(r, load_report.check(r, v, how, a.load_clock_skew_s, a.load_margin_s,
+                                                       {"audio": a.load_require_audio, "captions": a.load_require_captions}))
+        if how:
+            ld = r["load"]
+            print(f"load {r['run_id']}: {ld['status']} {' '.join(ld['problems'])} (report {ld['report']}, {how}; "
+                  f"audio min {ld.get('audio_connected_min')}, captions min {ld.get('captions_subscribed_min')})",
+                  file=sys.stderr)
+        out.write(json.dumps(r) + "\n")
+
     for path in a.jsonl:
         base = os.path.dirname(os.path.abspath(path))
         for line in open(path):
             if not line.strip():
                 continue
             r = json.loads(line)
+            att = next(attached)
             tp = os.path.join(base, r.get("transcript_file", ""))
             if r["kind"] != "speech":
                 # no reference to score against; re-derive the rewrite counts and the policy flags
@@ -71,11 +111,11 @@ def main():
                     if r.get("declared_revises") is False and ns["revisions_display"]:
                         flags.add("UNDECLARED_REVISIONS")
                     r["flags"] = sorted(flags | set(run.policy_flags(r)) | set(run.gate_flags(r)))
-                out.write(json.dumps(r) + "\n")
+                emit(r, att)
                 continue
             if not os.path.exists(tp):
                 r["flags"] = sorted(set(r["flags"]) | {"NOT_RESCORED"})
-                out.write(json.dumps(r) + "\n")
+                emit(r, att)
                 continue
             tj = json.load(open(tp))
             ev = [tuple(e) for e in tj["events"]]
@@ -141,10 +181,31 @@ def main():
                 "text_updates": sc["updates"], "has_punct": sc["has_punct"], "has_mixed_case": sc["has_mixed_case"],
                 "rescored_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             })
-            out.write(json.dumps(r) + "\n")
+            emit(r, att)
             n += 1
     out.close()
     print(f"rescored {n} speech rows -> {a.out}", file=sys.stderr)
+
+
+def load_attachments(a):
+    """Read every input row once (the attachment needs them all: a row is also
+    attached through another row of its harness invocation) and the reports;
+    return, in input order, the (report view, how) each row is checked against."""
+    todo = []
+    for path in a.jsonl:
+        base = os.path.dirname(os.path.abspath(path))
+        todo += [(base, json.loads(line)) for line in open(path) if line.strip()]
+    declared = [os.path.join(b, r["load_report_declared"]) for b, r in todo if r.get("load_report_declared")]
+    views, seen = [], set()
+    for p in a.load_report + [d for d in declared if os.path.exists(d)]:
+        if os.path.realpath(p) in seen:
+            continue
+        seen.add(os.path.realpath(p))
+        try:
+            views.append(load_report.load(p))
+        except (OSError, ValueError, KeyError) as e:
+            sys.exit(f"rescore.py: load report {p}: {e}")
+    return load_report.attach([r for _b, r in todo], views, a.load_clock_skew_s)
 
 
 if __name__ == "__main__":

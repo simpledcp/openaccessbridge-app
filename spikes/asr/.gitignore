@@ -32,6 +32,8 @@
 !/harness/rescore.py
 !/harness/test_punct_metrics.py
 !/harness/test_gate.py
+!/harness/load_report.py
+!/harness/test_load_report.py
 /tools/*
 !/tools/refs.py
 !/tools/seed_devhost_corpus.sh

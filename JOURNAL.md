@@ -2063,3 +2063,58 @@ whole path against the real appliance, counts it consistently with the
 appliance's log and pion's own statistics, and needs well under a core for
 200 clients on this CPU, so a modest second machine can drive the N100. The
 N100 run is still to do, from that second machine.
+
+## The check the operator was doing by hand: patron load in the harness (D47)
+
+Step 6 asked the operator to read the generator's report against the
+harness rows by hand: every window a row overlaps at 100 audio and 100
+caption clients, no `GENERATOR_*` flag, and the generator left running a
+minute past the last row. A Phase 1 table that pooled idle and loaded rows,
+or a row whose load had quietly dropped, would only be caught if someone
+read the windows carefully.
+
+### What was tried
+
+The check now runs after the run, in `rescore.py --load-report`, with the
+rules in `spikes/asr/harness/load_report.py`. It runs there because the
+generator writes its report only when it stops. `run.py` records what can
+only be known at run time: the engine's start and end on the wall clock
+(`engine_utc`), the host's addresses and names, hashed as the report hashes
+its own (`host.addr_sha8`, `host.name_sha8`), and, with `run.py
+--load-report NAME`, that a report is expected (`LOAD_REPORT_MISSING` if
+none is given later). A row is held only if every window it overlaps shows
+what the generator was asked for, which must be at least 100 and 100; no
+generator flag; a start after `steady_utc`; hold windows without a gap to
+one window past its end; and an appliance tied to the row's host. Across two
+hosts the clock offset is not measured: each row is widened by
+`--load-clock-skew-s`, which the operator sets from `chronyc tracking`.
+`summarize.py` puts each row's load in its mode, so idle, loaded and
+unverified rows never pool, and names any failure at the top.
+
+A review found five gaps, all fixed: with the generator on a third machine
+the target was never compared with the row's host (now
+`LOAD_TARGET_UNVERIFIED` when it cannot be shown); any asked load passed,
+even 10 and 10; the first hold window can include the last joins, so step 6
+now starts the harness one window after `steady:`; step 8 summarised the
+raw rows, where loaded rows would pool with idle ones; and step 8 left out
+the step 7 report.
+
+### What it showed [M, dev host, rehearsal data]
+
+On the step 6 rehearsal both under-load rows come out held, the same answer
+the reading by hand gave: 100 and 100 in every window, no flag, starting
+25.0 and 94.1 s after steady and ending 97.4 and 77.4 s before the load
+stopped. The idle rows are left as they were. Altered copies of the report
+were each caught: cut short (`LOAD_NOT_COVERED`), one window at 99 with the
+generator late (`LOAD_NOT_HELD`), another hostname (`LOAD_REPORT_MISMATCH`),
+a laptop aimed at another address (`LOAD_TARGET_UNVERIFIED`), and 10 and 10
+asked (`LOAD_NOT_HELD`). The spike-local tests for the check pass, 49 of
+them.
+
+### What it is not
+
+The rehearsal rows predate `engine_utc` and the host hashes, so their
+intervals are worked back from `utc` and the cross-machine paths are tested
+only on synthetic reports. Two appliances on one host, on different ports,
+are not told apart. The check says the load was present over a row; it says
+nothing about what that load cost the N100, which is still to measure.

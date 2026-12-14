@@ -59,7 +59,9 @@
 //
 //   - A harness row counts as under load only if every report window it
 //     overlaps shows audio_connected_min and captions_subscribed_min at the
-//     target and carries no GENERATOR_* flag (checked by hand for now).
+//     target and carries no GENERATOR_* flag, and the hold windows run on
+//     for a window past it. The ASR harness checks this after the run:
+//     spikes/asr/harness/rescore.py --load-report (load_report.py there).
 //   - Record the report with the harness results, the appliance's media.log
 //     (its webrtc.peer.connected listeners= lines should reach the feed mix
 //     during the ramp; media logs nothing in steady state, so these lines are

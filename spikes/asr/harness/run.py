@@ -28,10 +28,12 @@ import argparse
 import datetime as dt
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import platform
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -353,7 +355,34 @@ def host_facts():
     return {"cpu": model, "logical_cpus": os.cpu_count(), "avx2": "avx2" in flags,
             "avx_vnni": "avx_vnni" in flags, "avx512f": "avx512f" in flags,
             "kernel": platform.release(), "hostname_sha8": hashlib.sha256(platform.node().encode()).hexdigest()[:8],
+            **host_identity(),
             "nvidia_gpus_loaded": len(os.listdir("/proc/driver/nvidia/gpus")) if os.path.isdir("/proc/driver/nvidia/gpus") else 0}
+
+
+def host_identity():
+    """This host's addresses and names, hashed like hostname_sha8, so that
+    rescore.py can tell whether a patron-loadgen report's target (an address
+    or name in its target.base) was this host's appliance when the generator
+    ran on another machine (load_report.target_on_row_host). Read once, when
+    the harness starts."""
+    def h(s):
+        return hashlib.sha256(s.encode()).hexdigest()[:8]
+    addrs = set()
+    try:
+        for snics in psutil.net_if_addrs().values():
+            for a in snics:
+                if a.family in (socket.AF_INET, socket.AF_INET6):
+                    try:
+                        ip = ipaddress.ip_address(a.address.split("%", 1)[0])
+                    except ValueError:
+                        continue
+                    if not ip.is_loopback:
+                        addrs.add(h(ip.compressed))
+    except OSError:
+        pass
+    n = platform.node().lower().rstrip(".")
+    names = {n, n + ".local"} if n else set()
+    return {"addr_sha8": sorted(addrs), "name_sha8": sorted(h(x) for x in names)}
 
 
 def gpu_build_in_venv(freeze):
@@ -531,7 +560,10 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
 
     rt = threading.Thread(target=reader, daemon=True)
     rt.start()
-    t_launch = time.monotonic()
+    # the wall clock beside the monotonic one, at launch and at exit: the row's
+    # engine_utc, which rescore.py places against a patron-loadgen report's
+    # wall-clock windows (load_report.py); nothing measured uses it
+    wall_launch, t_launch = time.time(), time.monotonic()
     ready.wait(600)
     if "ready" not in clock:
         p.kill()
@@ -575,7 +607,7 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
     p.returncode = os.waitstatus_to_exitcode(status)
     rt.join(10)
     errf.close()
-    t_exit = time.monotonic()
+    t_exit, wall_exit = time.monotonic(), time.time()
     stats = next((o for _, o in reversed(events) if o.get("ev") == "stats"), {})
     texts = [(t - t0, o.get("seg", 0), bool(o.get("final")), o.get("text", "")) for t, o in events if o.get("ev") == "text"]
     # spike diagnostics (sherpa child only): the declared stable count per text
@@ -602,6 +634,7 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
         "raw_ts": raw_ts if any(x is not None for x in raw_ts) or gate else None,
         "graw": graw if gate else None, "gate": gate or None,
         "load_s": round(load_wall, 3), "feed_wall_s": round(feed_wall, 3),
+        "wall": (wall_launch, wall_exit, t_exit - t_launch),
         # criterion 2: ready -> process exit, so a backlog decoded after end of input is counted
         "cpu_stream_s": (cpu_exit - cpu_ready) if cpu_ready is not None else None,
         # ready -> end of input only (used for the host-contention estimate, which covers the feed window)
@@ -615,6 +648,14 @@ def run_engine(cmd, pcm, tail_s, stderr_path, sample_every=1.0):
         "harness_cores": (self1 - self0) / feed_wall if feed_wall > 0 else None,
         "pacing_late_ms_max": round(late_max * 1000, 2), "pacing_late_over_20ms": late_n,
     }
+
+
+def engine_utc(wall_launch, wall_exit, mono_s):
+    """The engine run's interval on this host's wall clock (UTC), for
+    load_report.py. wall_s against monotonic_s shows a clock step."""
+    u = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(timespec="microseconds")  # noqa: E731
+    return {"launch": u(wall_launch), "exit": u(wall_exit), "basis": "wall clock UTC (time.time), harness host",
+            "wall_s": round(wall_exit - wall_launch, 3), "monotonic_s": round(mono_s, 3)}
 
 
 def cpuset(spec):
@@ -681,6 +722,8 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
     rec = {
         "schema": "oab-asr-spike-result/1", "run_id": rid, "label": args.label,
         "utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "engine_utc": engine_utc(*obs["wall"]),
+        "load_report_declared": args.load_report or None,
         "host": HOST, "spike_rev": REV, "code_sha256": CODE, "model_sha256": mhash,
         "model_files_not_in_fetch_list": unlisted, "engine": name, "engine_type": e["type"], "role": e["role"], "licence": e["licence"],
         "engine_cmd": " ".join(shlex.quote(c) for c in cmd).replace(CACHE, "$ASR_SPIKE_CACHE"),
@@ -1186,6 +1229,11 @@ def main():
                     help="file the running appliance media process's JSON log is appended to; frame drops and encoder "
                          "stops in each run's window are recorded (criterion 3)")
     ap.add_argument("--appliance-log-settle-s", type=float, default=3.0)
+    ap.add_argument("--load-report", default="",
+                    help="step 6: the patron-loadgen report (--out) these rows run under. It is written only when the "
+                         "generator stops, so it is only recorded here (load_report_declared; a relative path is "
+                         "read by rescore.py from the results file's directory); rescore.py checks each row "
+                         "against it afterwards (harness/load_report.py)")
     ap.add_argument("--allow-concurrent", action="store_true",
                     help="start even while another run.py or an offline spike tool runs (rows will be contended; "
                          "never for a measurement)")

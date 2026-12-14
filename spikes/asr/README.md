@@ -36,8 +36,10 @@ or against the budget.
 | `harness/metrics.py` | Normalisation, WER, word lag and revision counting. Pure functions. |
 | `harness/media_load.py` | Two gst-launch opusenc pipelines built exactly like D25's encoder, with real-time-kept checks. |
 | `harness/summarize.py` | Turns result JSONL into a markdown table. It never includes transcript text. |
-| `harness/rescore.py` | Re-scores saved runs against the current references and scoring code, from the stamped emissions kept in `results/private/`, so a run need not be repeated after a reference is human-verified. |
+| `harness/rescore.py` | Re-scores saved runs against the current references and scoring code, from the stamped emissions kept in `results/private/`, so a run need not be repeated after a reference is human-verified. With `--load-report`, also checks each row against a `cmd/patron-loadgen` report (step 6). |
+| `harness/load_report.py` | The step 6 load check, pure: places each row's engine run on the report's clock and records whether the patron load held over it (`load` block, `LOAD_*` flags). Called by `rescore.py`. |
 | `harness/test_punct_metrics.py` | Spike-local checks of the punctuation metrics and policies (fake model, no audio). Run by hand; not in `make check`. |
+| `harness/test_load_report.py` | Spike-local checks of the load check (synthetic reports and rows: coverage, margin, gaps, minimum 99, a pre-steady first hold window, load below step 6's, generator flags, clock basis and skew, mismatch and the target's host, attachment, summary labels). Run by hand; not in `make check`. |
 | `harness/test_gate.py` | Spike-local checks of the gate core (order, fail-open deadline, finality, speech-conditioned rule, no hold of an open tail word, every preset and grid row able to hold, append-only into the punctuation policy), the held-word alignment and its time attribution, the gate-CPU basis, the pre-screen split, `tslag`, and the agreement of the live and offline evidence paths. Run by hand and by `gate.sh checks`. |
 | `tools/refs.py` | Reference word-timing files: draft from a model, export to Audacity, import a human-corrected version, check. |
 | `tools/seed_devhost_corpus.sh` | Builds the dev-host smoke corpus from the research clips. This is not the Phase 1 corpus. |
@@ -694,18 +696,68 @@ What the harness measures toward each criterion:
    patron refused at the cap waits, as the page does, instead of re-offering
    (`idle_after_refusal`).
 
-   Start the harness only after the generator prints `steady:`; a run that
-   never does is not a step 6 run. After the harness finishes, wait at least
-   one report window (60 s) before stopping the generator with Ctrl-C, so the
-   window covering the last row closes first. A harness row counts as under
-   load only if every report window it overlaps shows `audio_connected_min`
-   = 100 and `captions_subscribed_min` = 100 and carries no `GENERATOR_*`
-   flag (checked by hand for now). Under-load rows will carry
-   `HOST_CONTENDED`; that is the load, and expected.
+   Start the harness one report window (60 s) after the generator prints
+   `steady:`; a run that never prints it is not a step 6 run. The wait is
+   needed because the first hold window opens when the last patron is
+   launched, before every one has joined, so its minimum can include the
+   last joins and flag a row that overlaps it `LOAD_NOT_HELD` even though
+   the row started after `steady:`. Give the harness `--load-report step6-load.json`
+   (with `--appliance-log`, below): the report does not exist yet, because
+   the generator writes it only when it stops, so `run.py` just records the
+   name in each row (`load_report_declared`), with the row's engine run on
+   the wall clock (`engine_utc`). After the harness finishes, wait at least
+   one report window (60 s) before stopping the generator with Ctrl-C. Then
+   copy `step6-load.json` next to the harness's `results-<time>.jsonl` and
+   let `rescore.py` check every row (step 8 runs the same check over all the
+   results):
+
+   ```sh
+   $PY -I harness/rescore.py --corpus /path/outside/repo/phase1.json --load-report results/step6-load.json \
+     --load-clock-skew-s 0.1 --out results/rescored-step6.jsonl results/results-<step 6 time>.jsonl
+   ```
+
+   A row counts as under load (`load.status` HELD) only if every report
+   window its engine run overlaps shows `audio_connected_min` and
+   `captions_subscribed_min` at what the generator was asked for, which must
+   itself be at least step 6's 100 and 100 (`--load-require-audio`,
+   `--load-require-captions`), and no `GENERATOR_*` flag; the appliance the
+   generator loaded is shown to be the row's host; the run started after
+   `steady_utc`; and the hold windows go on without a gap to at least one
+   window (60 s, `--load-margin-s`) past its end. With the generator on
+   another machine, the appliance is tied to the N100 through the report's
+   `target.base`: `run.py` records the N100's addresses and names, hashed
+   (`host.addr_sha8`, `host.name_sha8`), when it starts, so put the N100's
+   LAN address (or its `<hostname>.local`) in the join URL, not some other
+   alias. Otherwise the row is flagged `LOAD_NOT_HELD`, `LOAD_NOT_COVERED`,
+   `LOAD_REPORT_MISMATCH` (the report loaded an appliance that is not the
+   row's host), `LOAD_TARGET_UNVERIFIED` (nothing recorded ties the loaded
+   appliance to the row's host) or `LOAD_REPORT_MISSING`
+   (`harness/load_report.py` has the rules). `summarize.py` puts each row's
+   load in its mode, so loaded, partly loaded and idle rows never pool, and
+   lists the figures under "Patron load"; a row that declared a report but
+   has not been through `rescore.py --load-report` is "NOT CHECKED", in a
+   group of its own and named at the top. The report's windows are on the
+   generator machine's wall clock and the rows on the N100's: check that
+   both are NTP-synchronised (`chronyc tracking` or `timedatectl
+   timesync-status` on each, before and after the run) and pass the bound
+   on their offset as `--load-clock-skew-s` (default 1 s); every row is
+   widened by it at both ends, and records it. Under-load rows will carry
+   `HOST_CONTENDED`; that is the load, and expected. If the check cannot
+   run, fall back to reading the report by hand: every window a row
+   overlaps must show 100 and 100 and no `GENERATOR_*` flag.
+   [M, dev host] On the step 6 rehearsal (`results/loadgen/`, generator and
+   appliance on one host, so one clock) both under-load rows came out HELD:
+   100 and 100 in every window they overlap, no flag, starting 25 and 94 s
+   after steady and ending 97 and 77 s before the generator stopped; their
+   intervals were inferred from `utc`, as they predate `engine_utc`. The
+   idle rows were left as they were. Copies of the report flagged both rows:
+   cut after its third window, `LOAD_NOT_COVERED`; asked for 10 and 10,
+   `LOAD_NOT_HELD`; run from another machine against another address,
+   `LOAD_TARGET_UNVERIFIED` (these rows predate `host.addr_sha8`).
 
    Capture the media process's log to a file before the ramp
    (`journalctl -fu openaccessbridge-media -o cat > media.log`) and repeat
-   step 5 with `--appliance-log media.log`. Media logs nothing in steady
+   step 5 with `--appliance-log media.log --load-report step6-load.json`. Media logs nothing in steady
    state (no status line; drops only when they happen), so `lines_in_window`
    is 0 in every row and does not show the log was live: show it from the
    `webrtc.peer.connected listeners=` lines during the ramp, which should
@@ -728,19 +780,26 @@ What the harness measures toward each criterion:
    appliance under the same load as step 6:
    ```sh
    $PY -I harness/run.py --corpus /path/outside/repo/phase1.json --engines E --threads N \
-     --items <speech ids> --long-hours 3 --appliance-log media.log
+     --items <speech ids> --long-hours 3 --appliance-log media.log --load-report step7-load.json
    ```
+   with the generator writing `--out step7-load.json` (started, and waited
+   on, as in step 6), copied into `results/` and checked as in step 6.
    For the Zipformer, E is `zipformer-en-int8+punct-phase1` (or
    `zipformer-en-int8+punct-phase1-fast` if that is the one carried forward).
-8. **Summarise:**
+8. **Summarise.** Re-score every result file first, always with the step 6
+   and step 7 load reports (both copied into `results/`; drop the step 7
+   one only if step 7 was not run), so that the under-load rows are checked
+   and rows outside the reports are left as they are; then summarise the
+   re-scored file, never the raw `results-*.jsonl` (in which the step 6 and
+   7 rows are NOT CHECKED):
    ```sh
-   $PY -I harness/summarize.py results/results-*.jsonl --title "Phase 1 - N100" > results/summary.md
+   $PY -I harness/rescore.py --corpus /path/outside/repo/phase1.json \
+     --load-report results/step6-load.json --load-report results/step7-load.json --load-clock-skew-s 0.1 \
+     --out results/rescored.jsonl results/results-*.jsonl
+   $PY -I harness/summarize.py results/rescored.jsonl --title "Phase 1 - N100" > results/summary.md
    ```
-   If a reference is corrected afterwards, re-score instead of re-running:
-   ```sh
-   $PY -I harness/rescore.py --corpus /path/outside/repo/phase1.json --out results/rescored.jsonl results/results-*.jsonl
-   ```
-   Then summarise `rescored.jsonl`.
+   If a reference is corrected afterwards, run both again; nothing needs
+   re-running.
    Copy the table, never the `private/` transcripts, into the Phase 1 record.
 
 Do not pin the engine with `--cpus` on the N100. The point is to see it share
@@ -1262,6 +1321,25 @@ Flags a row can carry:
 - `GATE_PREFIX_VIOLATION`: a gated row whose punctuation policy counted a
   prefix violation (the gate must keep `revises:false` true)
 - `NOT_RESCORED` (rescore only): the transcript was missing
+- `LOAD_NOT_HELD` (rescore `--load-report` only): a patron-loadgen window
+  the row's engine run overlaps had fewer audio or caption clients than the
+  generator was asked for, or a `GENERATOR_*` flag, or the generator was
+  asked for less than step 6's 100 and 100 (`--load-require-audio`,
+  `--load-require-captions`)
+- `LOAD_NOT_COVERED`: the row started before the generator's `steady_utc`,
+  or its hold windows stop (or have a gap) before one window past the row's
+  end, or the row cannot be placed on the report's clock (no offset, a
+  stepped clock)
+- `LOAD_REPORT_MISMATCH`: the report's generator loaded an appliance that
+  is not on the row's host: it ran on its own appliance's host and that is
+  not the row's, or it ran on the row's host and loaded another, or its
+  target address is not one the row's host had (`host.addr_sha8`)
+- `LOAD_TARGET_UNVERIFIED`: the generator ran on another machine and nothing
+  recorded ties the appliance it loaded to the row's host (a row without
+  `host.addr_sha8`, or a target name the host was not recorded under); not
+  under-load evidence
+- `LOAD_REPORT_MISSING`: `run.py --load-report` named a report that was not
+  given to rescore
 - `MODEL_NOT_IN_FETCH_LIST`: a sherpa model file `fetch.sh` never recorded
 - `GPU_BUILD_IN_VENV`: the venv holds a CUDA build (`+cuda`, `onnxruntime-gpu`
   or `nvidia-*` packages), so the binary measured is not the CPU one even though
@@ -1279,9 +1357,11 @@ so editing a seed cannot change the cache behind its back.
 - `--media-load` covers the two opusenc encoders only, not Pion SRTP fan-out
   and not WebSocket fan-out. It cannot drop a frame itself (Protocol 13).
   The fan-out load comes from `cmd/patron-loadgen` against a running
-  appliance (step 6). The harness does not read its report: whether a row
-  was under load is checked by hand against the report's windows (a
-  `run.py --load-report` is not written).
+  appliance (step 6). `rescore.py --load-report` checks each row against
+  its report after the run (`harness/load_report.py`); across two hosts the
+  clock offset is assumed (`--load-clock-skew-s`), not measured. The check
+  ties a report to the row's host, not to one appliance on it: two
+  appliances on one host (different ports) are not told apart.
 - The generator has run only on the dev host, on the same host as the
   appliance it loaded, so no network was in the path, mDNS candidates were
   off, and caption delivery delay was measurable only because both ends

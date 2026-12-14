@@ -31,6 +31,15 @@ speech and in the pads beside the shown WER and the ungated WER; the
 non-speech category table adds the engine's own words and the words held; and
 "Gate cost and integrity" gives gate core-s per audio-s (CPU, thread_time),
 gate wall s per audio-s, release delay, decision counts and violations.
+
+Patron load (step 6): when any row carries a `load` block (rescore.py
+--load-report, harness/load_report.py), the mode of EVERY row says its patron
+load — held at what was asked, NOT VERIFIED with the reason flags, or no
+report — so loaded, partly loaded and idle rows never pool into one table row;
+a "Patron load" table gives each row's figures, and rows not shown to be under
+the load are named at the top. A row run.py --load-report declared under a
+report that no rescore has checked is "NOT CHECKED", its own group, and named
+at the top too (summarising raw results of a step 6 run).
 """
 import argparse
 import json
@@ -41,6 +50,7 @@ import sys
 from collections import OrderedDict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import load_report  # noqa: E402
 import metrics  # noqa: E402
 
 BUDGET = {"p50": 1.5, "p95": 2.5, "cpu": 2.0, "rtf": 0.5, "false10": 1.0}
@@ -67,6 +77,9 @@ def main():
         rows += [json.loads(line) for line in open(p) if line.strip()]
     if not rows:
         sys.exit("no rows")
+    # a row run.py declared under a patron-loadgen report but no rescore.py
+    # --load-report has checked counts too: it must not pool with idle rows
+    any_load = any(r.get("load") or r.get("load_report_declared") for r in rows)
     groups = OrderedDict()
     for r in rows:
         ml = "2x opusenc" if r.get("media_load") else "none"
@@ -83,6 +96,8 @@ def main():
             mode += f", gate {r['gate_kind']} " + ",".join(f"{k}={gp[k]}" for k in sorted(gp))
         if "posthoc" in (r.get("label") or ""):
             mode += ", POST-HOC run"
+        if any_load:
+            mode += ", " + load_report.mode_label(r)
         groups.setdefault((r["engine"], r["threads"], ml, mode), []).append(r)
 
     unverified = any("REFERENCE_NOT_HUMAN_VERIFIED" in r["flags"] for r in rows)
@@ -93,6 +108,18 @@ def main():
     out.append(f"Host CPU: {', '.join(hosts)}; AVX-VNNI: {sorted({r['host']['avx_vnni'] for r in rows})}. "
                f"Runs: {len(rows)}. Spike revision: {revs}; distinct harness/engine source hash sets: {len(codes)}"
                f"{'' if all(r.get('code_sha256') for r in rows) else ' (some rows predate source hashing)'}.")
+    unloaded = [r for r in rows if r.get("load") and r["load"]["status"] != "HELD"]
+    if unloaded:
+        out.append("")
+        out.append(f"**PATRON LOAD NOT VERIFIED for {len(unloaded)} of {sum(1 for r in rows if r.get('load'))} row(s) checked "
+                   f"against a patron-loadgen report** ({', '.join(sorted({p for r in unloaded for p in r['load']['problems']}))}): "
+                   "they are neither under-load nor idle evidence; see \"Patron load\".")
+    unchecked = [r for r in rows if load_report.unchecked(r)]
+    if unchecked:
+        out.append("")
+        out.append(f"**PATRON LOAD NOT CHECKED for {len(unchecked)} row(s)** that run.py --load-report declared under a "
+                   f"patron-loadgen report ({', '.join(sorted({os.path.basename(r['load_report_declared']) for r in unchecked}))}): "
+                   "summarise the output of rescore.py --load-report instead; until then they are neither under-load nor idle evidence.")
     if unverified:
         out.append("")
         out.append("**REFERENCES NOT HUMAN-VERIFIED.** Every lag and WER figure below is scored against machine-drafted "
@@ -178,22 +205,70 @@ def main():
         out += ["", f"Every other (row, non-speech category) pair - {zero} of them - showed 0 words, and its engine wrote none "
                 "(or the row predates that count). 'engine words' = the transducer's own final words (normalised), before any gate."]
     out += gate_tables(groups)
+    out += load_table(rows) if any_load else []
     # per-item detail
     out += ["", "<details><summary>Per item</summary>", "",
-            "| engine | thr | media | item | audio s | lag p50 | p95 | WER | false words | core-s/audio-s | RTF | EOF to last text s | load s | pacing late max ms | flags |",
-            "|" + "---|" * 15]
+            "| engine | thr | media | item | audio s | lag p50 | p95 | WER | false words | core-s/audio-s | RTF | EOF to last text s | load s | pacing late max ms | flags |"
+            + (" patron load |" if any_load else ""),
+            "|" + "---|" * (16 if any_load else 15)]
     for r in rows:
         lag = r.get("word_lag_s") or {}
         out.append(f"| {r['engine']} | {r['threads']} | {'yes' if r.get('media_load') else 'no'} | {'+'.join(r['items'])} | "
                    f"{r['audio_s']:.0f} | {f(lag.get('p50'))} | {f(lag.get('p95'))} | "
                    f"{f(r['wer'] * 100, 1) + '%' if r.get('wer') is not None else '-'} | {r.get('false_words', '-')} | "
                    f"{f(r['cpu_core_s_per_audio_s'])} | {f(r['rtf'])} | {f(r.get('eof_to_last_text_s'))} | {f(r['load_s'], 1)} | {f(r['pacing_late_ms_max'], 1)} | "
-                   f"{', '.join(r['flags']) or '-'} |")
+                   f"{', '.join(r['flags']) or '-'} |"
+                   + (f" {(r.get('load') or {}).get('status', 'NOT CHECKED' if load_report.unchecked(r) else 'no report')} |"
+                      if any_load else ""))
     out += ["", "</details>", ""]
     print("\n".join(out))
 
 
 _LEVEL = re.compile(r"SMR (clean|[+-]?\d+(?:\.\d+)? dB)")
+
+
+def load_table(rows):
+    """One line per row checked against a patron-loadgen report (load_report.py)."""
+    out = ["", "### Patron load", "",
+           "| engine | thr | item | run | report | asked: audio (feeds) / captions, srtp, mdns | generator | clock | row interval | "
+           "windows (phases) | audio min | captions min | window flags | s after steady / past row end (margin) | status |",
+           "|" + "---|" * 15]
+    for r in rows:
+        ld = r.get("load")
+        if not ld:
+            continue
+        k = ld.get("asked") or {}
+        feeds = ",".join(f"{x}:{n}" for x, n in sorted((k.get("feeds") or {}).items()))
+        gen = ("-" if ld.get("generator_on_row_host") is None else "row's host" if ld["generator_on_row_host"] else "another host")
+        if ld.get("same_host_as_target"):
+            gen += ", on the appliance's host"
+        tg = ld.get("target_on_row_host")
+        gen += ("" if "target_on_row_host" not in ld else
+                "; target is the row's host" if tg else "; target NOT the row's host" if tg is False else "; target unverified")
+        sk = ld.get("clock_skew_allowed_s")
+        clock = "-" if sk is None else "one" if sk == 0 else f"two, ±{sk:g} s"
+        st = ld["status"] + (": " + "; ".join(ld.get("reasons") or []) if ld["status"] != "HELD" else "")
+        out.append(
+            f"| {r['engine']} | {r['threads']} | {'+'.join(r['items'])} | {run_tag_of(r)} | {ld.get('report') or '-'} ({ld.get('attached_by')}) | "
+            + (f"{k.get('audio')} ({feeds}) / {k.get('captions')}, {k.get('srtp')}, {k.get('mdns')} | " if k else "- | ")
+            + f"{gen} | {clock} | "
+            f"{ld.get('row_interval_basis') or '-'} | {ld.get('windows_overlapping', '-')} ({','.join(ld.get('phases') or []) or '-'}) | "
+            f"{ld.get('audio_connected_min', '-')} | {ld.get('captions_subscribed_min', '-')} | {', '.join(ld.get('window_flags') or []) or '-'} | "
+            f"{f(ld.get('slack_before_s'), 1)} / {f(ld.get('slack_after_s'), 1)} ({f(ld.get('margin_after_s'), 0)}) | {st} |")
+    out += ["", "A row counts as under load (HELD) only if every report window its engine run overlaps (launch to exit, "
+            "widened by the clock offset allowed between two hosts) shows audio_connected_min and captions_subscribed_min "
+            "at what the generator was asked for (itself at least step 6's 100 and 100) and no GENERATOR_* flag, the appliance "
+            "the generator loaded is shown to be the row's host, the row starts after the generator's steady_utc, "
+            "and the generator's hold windows run on without a gap to at least the margin (one report window, step 6's "
+            "wait) past the row's end. 'row interval' measured = engine_utc (wall clock read at launch and exit); inferred = "
+            "old rows, from their utc and durations, widened. 'clock' one = generator and harness on one host's wall clock; "
+            "± = two hosts, offset assumed, not measured. A generator on the appliance's host shared its CPU and network "
+            "stack (the dev-host rehearsal); that is not the N100 configuration."]
+    return out
+
+
+def run_tag_of(r):
+    return str(r.get("run_id") or "").split("-", 1)[0]
 
 
 def music_level(cat):
