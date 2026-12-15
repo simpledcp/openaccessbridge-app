@@ -303,6 +303,9 @@ def load_corpus(path, ids):
                  f"licensed content and must live outside the repo (e.g. under $ASR_SPIKE_CACHE).")
     c = json.load(open(path))
     base = os.path.dirname(os.path.abspath(path))
+    levels = c.get("music_levels")
+    if levels is not None and (not isinstance(levels, list) or not all(isinstance(x, str) and x for x in levels)):
+        sys.exit(f"run.py: {path}: music_levels must be a list of level labels")
     items = []
     for it in c["items"]:
         if ids and it["id"] not in ids:
@@ -310,6 +313,14 @@ def load_corpus(path, ids):
         it = dict(it)
         if it.get("kind") not in KINDS:
             sys.exit(f"run.py: item {it.get('id')}: kind must be one of {KINDS} (lyrics = songs with lyrics, reported apart)")
+        # Phase 1 (README.md "Corpus"): the film or title an item comes from and the
+        # music level a person assigned to it; optional, so older corpora still load
+        for k in ("source", "music_level"):
+            if it.get(k) is not None and (not isinstance(it[k], str) or not it[k]):
+                sys.exit(f"run.py: item {it.get('id')}: {k} must be a non-empty string when present")
+        if levels is not None and it.get("music_level") is not None and it["music_level"] not in levels:
+            sys.exit(f"run.py: item {it.get('id')}: music_level {it['music_level']!r} is not one of the corpus's "
+                     f"music_levels {levels}")
         it["audio_path"] = os.path.join(base, it["audio"])
         if it.get("ref"):
             it["ref_path"] = os.path.join(base, it["ref"])
@@ -690,6 +701,11 @@ def drift(windows):
     return out
 
 
+def _one(values):
+    """The single value of a set, or None when it has none or several."""
+    return next(iter(values)) if len(values) == 1 else None
+
+
 def summarise_lags(lags):
     r = lambda x: None if x is None else round(x, 3)  # noqa: E731
     return {"n": len(lags), "p50": r(metrics.pct(lags, .5)), "p90": r(metrics.pct(lags, .9)),
@@ -739,6 +755,10 @@ def one(args, name, threads, items, outdir, private, run_tag, long_loops=1):
         "pacing": "real-time wall clock, 10 ms blocks, absolute schedule",
         "items": [i["id"] for i in items], "kind": items[0]["kind"],
         "category": items[0].get("category"), "synthetic": any(i.get("synthetic") for i in items),
+        # the corpus file the row ran from, and its Phase 1 fields (harness/judge.py): one
+        # value when every item of the row has it (a clips row has one item), else null
+        "corpus_sha256": sha256(args.corpus),
+        "source": _one({i.get("source") for i in items}), "music_level": _one({i.get("music_level") for i in items}),
         "audio_s": round(audio_s * long_loops, 3), "tail_s": args.tail_s, "loops": long_loops,
         "media_load": media_res, "appliance": app_res, "exit": obs["exit"], "load_s": obs["load_s"],
         "rtf": round(obs["stats"].get("engine_compute_s", float("nan")) / fed_s, 4) if obs["stats"] else None,

@@ -2118,3 +2118,67 @@ intervals are worked back from `utc` and the cross-machine paths are tested
 only on synthetic reports. Two appliances on one host, on different ports,
 are not told apart. The check says the load was present over a row; it says
 nothing about what that load cost the N100, which is still to measure.
+
+## A rule that a script can apply: the Phase 1 accuracy judge (D47)
+
+On 2026-12-14 the owner set criterion 4's rule: 95% word accuracy, pooled
+over every speech word, judged for every declared configuration on a
+one-sided bound at 1 − 0.05/k that comes from resampling whole films. Below
+the bound's band is FAIL, inside it is UNDECIDED, and UNDECIDED is a no-go.
+Each music level must reach 90%, and a gate may hold back at most 1% of the
+reference words. The proposal's Appendix E listed what the harness lacked
+before anyone could apply that rule without judgement calls: films and levels
+on corpus items, a record of which scoring code scored a row, and a script
+that does the arithmetic and refuses what it should not judge.
+
+### What was tried
+
+Corpus items gain `source` and `music_level`, and `run.py` copies both into
+each row with the corpus file's sha256. Older corpora load as before.
+`rescore.py` now stamps every row it scores with the full sha256 of six
+modules (normalisation, reference loading, gate and long-run scoring, the
+rescoring itself and the load check), the num2words version, and the corpus
+it scored against. It strips any older stamp from a row it only copies. It
+also clears a stale `NOT_RESCORED` flag once a row is scored.
+
+`harness/judge.py` writes a rule-file template (`oab-asr-phase1-rule/1`)
+from the corpus and the code on disk. A person fills it in and records its
+sha256 in D47 before the thread sweep. The judge refuses to run if anything
+has moved since: its own hash, a scoring module, num2words, or the corpus
+file. It also refuses a rule looser than the owner's on any number. It
+refuses rows that are not the declared run: not re-scored by the frozen
+code, continuous, missing an item, or holding the same item twice. A row
+that cannot count can never give a PASS: another host, an unverified
+reference, load not held, or an engine crash or gate-contract flag. A PASS
+with such a row becomes UNDECIDED. The flags that belong to other criteria
+are listed as notes. The bound is an exact nearest-rank quantile of 10,000
+source resamples from a fixed seed, so the same inputs give the same bytes.
+`--rehearsal` runs the same computation on other data, stamps every line
+"REHEARSAL - NOT A PHASE 1 RESULT", and never says "met".
+
+### What it showed [M, dev host, unverified machine refs]
+
+The judge refused the gate post-stage files as they stood, because they
+were scored before the stamp existed. Re-scored by the new `rescore.py` they
+gave the published figure, 85 errors in 1,240 words, 93.15%. With the three
+speech clips as sources and the five synthetic mix levels as levels, the
+97.5% bounds (k = 2) ran from 86.73% to 98.32% for both the ungated and the
+gated configuration, so both were UNDECIDED. Every row also failed four ways
+for a real judgement: dev host, unverified references twice over (the row's
+flag and the corpus file), and no load check. Three sources give a band 12
+points wide. That is Appendix D's point about clustering, and the reason the
+rule asks for 40 films. The corpus-devhost freeze rows were refused, because
+they hold continuous rows. The judge's own checks pass (92), and so do the
+gate, load and punctuation checks.
+
+### What it is not
+
+No N100 row and no film was judged, and the Phase 1 corpus still does not
+exist. The judge cannot tell that every attempt was reported. It refuses two
+attempts in one judgement, but it cannot see a results file it was never
+given. Who picks the corpus, how levels are assigned, how references are
+corrected, and which configurations are declared stay with people (Appendix
+E rules 3, 6, 7, 10–12). The thread count for a configuration declared as
+"supplied" is taken from the command line. The judge lists every thread
+count it was given but does not check criterion 2 itself. Continuous mode
+still cannot be judged.

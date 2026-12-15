@@ -32,9 +32,20 @@ have held over the row, LOAD_NOT_HELD / LOAD_NOT_COVERED / LOAD_REPORT_MISMATCH
 the rules and the clock basis). A row with none of these is left as it is. A declared report that
 exists at the declared path (absolute, or relative to the row file) is read
 without --load-report.
+
+Scoring stamp (D47 (e), docs/research/asr-accuracy-threshold.md Appendix E
+rule 4): every row this run re-scores or re-derives gets the full sha256 of
+the scoring code it ran (scoring_code_sha256: SCORING_CODE, each module whose
+code can change a figure harness/judge.py reads), the version of the one
+library the normalisation calls (scoring_deps: num2words), and the sha256 of
+the --corpus file it scored against (rescore_corpus_sha256). A row copied
+without re-scoring (NOT_RESCORED, or a non-speech row with no transcript)
+has any earlier stamp removed, so no stamp ever names code that did not
+compute the row.
 """
 import argparse
 import datetime as dt
+import importlib.metadata
 import json
 import os
 import sys
@@ -44,6 +55,31 @@ sys.path.insert(0, HERE)
 import load_report  # noqa: E402
 import metrics  # noqa: E402
 import run  # noqa: E402
+
+# Every module whose code can change a figure the judge reads: normalisation and WER
+# (metrics), reference loading, long-run and gate scoring (run, refs, event_gate), the
+# rescoring itself, and the load verdict (load_report).
+SCORING_CODE = ("harness/metrics.py", "harness/rescore.py", "harness/run.py", "harness/load_report.py",
+                "tools/refs.py", "engines/event_gate.py")
+STAMP_FIELDS = ("scoring_code_sha256", "scoring_deps", "rescore_corpus_sha256")
+
+
+def scoring_code_sha256():
+    """Full sha256 of each SCORING_CODE file as it is on disk now."""
+    return {rel: run.sha256(os.path.join(run.SPIKE, rel)) for rel in SCORING_CODE}
+
+
+def scoring_deps():
+    try:
+        n2w = importlib.metadata.version("num2words")
+    except importlib.metadata.PackageNotFoundError:
+        n2w = None  # metrics.py then leaves digits as they are: a different normalisation
+    return {"num2words": n2w}
+
+
+def scoring_stamp(corpus_path):
+    return {"scoring_code_sha256": scoring_code_sha256(), "scoring_deps": scoring_deps(),
+            "rescore_corpus_sha256": run.sha256(corpus_path)}
 
 
 def main():
@@ -70,11 +106,16 @@ def main():
     ap.add_argument("jsonl", nargs="+")
     a = ap.parse_args()
     items = {i["id"]: i for i in run.load_corpus(a.corpus, [])}
+    stamp = scoring_stamp(a.corpus)  # hashed once, before any row: the code this process imported
     attached = iter(load_attachments(a))
     out = open(a.out, "w")
     n = 0
 
-    def emit(r, att):
+    def emit(r, att, scored):
+        for k in STAMP_FIELDS:
+            r.pop(k, None)
+        if scored:
+            r.update(stamp)
         v, how = att
         if how == "missing":
             load_report.apply(r, load_report.missing(r))
@@ -111,11 +152,11 @@ def main():
                     if r.get("declared_revises") is False and ns["revisions_display"]:
                         flags.add("UNDECLARED_REVISIONS")
                     r["flags"] = sorted(flags | set(run.policy_flags(r)) | set(run.gate_flags(r)))
-                emit(r, att)
+                emit(r, att, os.path.exists(tp))
                 continue
             if not os.path.exists(tp):
                 r["flags"] = sorted(set(r["flags"]) | {"NOT_RESCORED"})
-                emit(r, att)
+                emit(r, att, False)
                 continue
             tj = json.load(open(tp))
             ev = [tuple(e) for e in tj["events"]]
@@ -156,7 +197,8 @@ def main():
             r["reference"] = run.reference_block(its, refs)
             flags = set(r["flags"]) - {"REFERENCE_NOT_HUMAN_VERIFIED", "PREFIX_VIOLATION", "STABLE_VIOLATION",
                                        "FROZEN_CONFLICT", "PUNCT_MISMATCH", "UNDECLARED_REVISIONS",
-                                       "GATE_ORDER_VIOLATION", "GATE_PREFIX_VIOLATION"}
+                                       "GATE_ORDER_VIOLATION", "GATE_PREFIX_VIOLATION",
+                                       "NOT_RESCORED"}  # an earlier rescore without the transcript
             if not verified:
                 flags.add("REFERENCE_NOT_HUMAN_VERIFIED")
             if r.get("declared_revises") is False and sc["revisions_display"]:
@@ -181,7 +223,7 @@ def main():
                 "text_updates": sc["updates"], "has_punct": sc["has_punct"], "has_mixed_case": sc["has_mixed_case"],
                 "rescored_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             })
-            emit(r, att)
+            emit(r, att, True)
             n += 1
     out.close()
     print(f"rescored {n} speech rows -> {a.out}", file=sys.stderr)

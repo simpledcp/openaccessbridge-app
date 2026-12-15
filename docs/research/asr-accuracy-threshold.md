@@ -94,7 +94,7 @@ T sits below 98–99% on purpose: this is a labelled fallback, not captions.
 
 Clips mode, because the harness scores a continuous run as one row, with one
 music level and one error total, so the rule above cannot be computed from it
-[R, `run.py:741, 1275-1281`]. Continuous running is reported beside it.
+[R, `run.py:757, 1295-1301`]. Continuous running is reported beside it.
 
 Against it: deaf and hard-of-hearing viewers rated automatic text at 17.2% WER
 about level with human live TV captions when both were synchronised to the
@@ -143,14 +143,14 @@ expanded to doctor, mister, missus, saint and versus, and punctuation dropped
 pooled across items (`summarize.py:138-140`). "Gate on" scores the text after
 the music gate: a held word that matched a reference word becomes a missing
 word, and a held word that substituted for one was already an error. Both
-count in `gate_held_lost_words` / `gate_held_lost_share` (`run.py:1069-1078`),
+count in `gate_held_lost_words` / `gate_held_lost_share` (`run.py:1089-1098`),
 the "reference words lost to a hold" column `summarize.py` prints.
 `gate_held_ref_share` counts matched words only. "Each music level" groups
 items by level; today the level is read from a synthetic mix's label
 (`summarize.py:274-277`), and for film a person must assign it before scoring.
 
 Every speech row carries `REFERENCE_NOT_HUMAN_VERIFIED`
-(`spikes/asr/harness/run.py:800`). The Phase 1 corpus does not exist
+(`spikes/asr/harness/run.py:820`). The Phase 1 corpus does not exist
 (`BLOCKERS.md:242`). Nothing in the repo yet specifies its size, its music
 levels, how a level is assigned to real film, or its transcription rules.
 Normalisation quirks found by running `norm_words` here: "1990" becomes six
@@ -246,8 +246,9 @@ widens that band.
 3. Freeze the reference conventions: disfluencies, fillers, numerals,
    contractions, names, non-English words, overlapping and unintelligible
    speech.
-4. `rescore.py` must stamp the hash of the scoring code it ran. It does not
-   today [R, no `code_sha256` in `spikes/asr/harness/rescore.py`].
+4. `rescore.py` must stamp the hash of the scoring code it ran. It did not
+   when this was written [R, no `code_sha256` in `spikes/asr/harness/rescore.py`];
+   it does now (below).
 5. Freeze the corpus manifest, with source IDs and music levels set by a person
    before scoring. Fix the share of words per level. Use at least 30 sources.
 6. Corpus selectors must not have seen any candidate output. Exclude any
@@ -270,9 +271,23 @@ widens that band.
 
 Harness work this needs, in clips mode: source and music-level fields, a
 pass/fail script, and hash stamping. It is pure Python, about a day of work
-[E, design research]. Continuous mode cannot be judged by this rule today
+[E, design research]. **Built 2026-12-14** (`spikes/asr/README.md` steps 3, 4
+and 8): corpus items carry `source` and `music_level`, and `run.py` copies
+them and the corpus file's sha256 into each row; `rescore.py` stamps the full
+sha256 of the scoring code it ran (rule 4); `harness/judge.py` writes the
+rule file (`oab-asr-phase1-rule/1`) whose sha256 goes into D47 (rules 1, 2
+and 5), refuses rows scored by other code, continuous rows, incomplete runs
+and duplicate attempts, turns a PASS into UNDECIDED for rows that cannot
+count (rule 9), keeps held words in N, and computes the bound, guards and
+verdict. Not mechanised: rules 3, 6, 7 and 10 (people and procedure), which
+configurations are declared (rules 11 and 12), and whether every
+attempt was reported (rule 8): the judge refuses duplicates among the files
+it is given but cannot see a file it was not given. It was rehearsed only on
+dev-host rows [M, dev host].
+
+Continuous mode cannot be judged by this rule today
 [R]: a long run is one row with the first item's category
-(`run.py:741`), one sub/del/ins total and windows that hold lag, RSS and CPU
+(`run.py:757`), one sub/del/ins total and windows that hold lag, RSS and CPU
 but no word errors, so `summarize.py:300-301` files every word under the
 first item's level and no per-source counts exist. Judging it would also need
 per-item and per-source scoring inside a long run, and silence between joins;
