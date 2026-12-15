@@ -4,25 +4,38 @@ and its reasons (decision line, Appendices D and E).
 
   python harness/judge.py template --corpus C.json --out RULE.json [--config ID=ENGINE[:THREADS]]...
   python harness/judge.py sha256 RULE.json
-  python harness/judge.py judge --rule RULE.json --corpus C.json [--threads ID=N]... [--out-dir DIR] R.jsonl...
+  python harness/judge.py judge --rule RULE.json --corpus C.json [--sweep S.jsonl]... [--out-dir DIR] R.jsonl...
   python harness/judge.py template --rehearsal --corpus C.json --out RULE.json --source-field F --level-field F ...
   python harness/judge.py judge --rehearsal --rule RULE.json --corpus C.json --source-field F --level-field F R.jsonl...
 
 The rule file (schema oab-asr-phase1-rule/1) is written once, before step 5
 (the thread sweep), with `template`, filled in by a person (every "FILL IN" is
-refused), and frozen by recording `sha256 RULE.json` in D47 item (e). It holds
-Part 1 and Part 2 of the decision line: threshold_accuracy (T), alpha, the
-judged run (declared in advance, Appendix E rule 8), the declared
-configurations (each run.py engine preset with the gate, punctuation
-and endpoint parameters its rows must carry, and its thread count, fixed or
-"supplied": given here as --threads ID=N, the lowest count meeting criterion 2
-in the sweep), the bootstrap (unit source, resamples, seed), the corpus (its
-file's sha256, the minimum sources, the cap on reference words per source, the
-music levels with their bands, the minimum sources per level, how a person
-assigns a level), the guards (level floor gap, held-word cap), the required
-host, the sha256 of every scoring module (rescore.SCORING_CODE) and the
-num2words version, this file's own sha256, and who froze it and when.
+refused), and frozen by recording its sha256 in D47 item (e) of DECISIONS.md
+as "judged rule sha256 `<64 hex>`" (one such mark; a superseded rule's sha256
+is written there in other words). Outside --rehearsal the judge refuses a rule
+file whose sha256 is not that one. The rule holds Part 1 and Part 2 of the
+decision line: threshold_accuracy (T), alpha, confidence_floor, the judged run
+(declared in advance, Appendix E rule 8), the declared configurations (each
+run.py engine preset with the gate, punctuation and endpoint parameters its
+rows must carry, and its thread count: fixed, or "sweep" = the lowest count
+meeting criterion 2 in the step 5 sweep, which the judge computes from the
+--sweep files with the rule's criterion_2 caps), the bootstrap (unit source,
+resamples, seed), the corpus (its file's sha256, the minimum sources, the cap
+on reference words per source, the music levels with their bands, the minimum
+sources per level, how a person assigns a level), the guards (level floor gap,
+held-word cap), the patron load a row must have been checked against, the
+required host, the sha256 of every scoring module (rescore.SCORING_CODE) and
+the num2words version, judge.py's own sha256, and who froze it and when.
 k = the number of declared configurations, derived, never written.
+
+The thread count of a "sweep" configuration, from the --sweep files (step 5's
+results, idle, one run.py invocation): its speech rows at each thread count,
+one per corpus speech item; per count the audio-weighted mean (audio_s +
+tail_s, as summarize.py) of cpu_core_s_per_audio_s and of rtf; the judged
+count is the lowest whose two means are within criterion_2's caps (2.0 core-s
+per audio-s, RTF 0.5). None within them: the configuration is NOT JUDGED (it
+fails criterion 2; it still counts in k). Lag drift (criterion 2's long run)
+is not part of the choice.
 
 The computation, per declared configuration, over its rows at its thread
 count (one row per corpus speech item, scored by rescore.py):
@@ -33,11 +46,13 @@ count (one row per corpus speech item, scored by rescore.py):
     draws, for each of B resamples, S source indices with randrange(S) (S =
     number of sources), and the resample's accuracy is 1 - (sum of the drawn
     sources' errors) / (sum of their reference words), as an exact fraction.
-    The same seed is used for every configuration. Confidence c = 1 - alpha/k,
-    exact (fractions). Quantile rule, nearest rank on the B sorted resample
-    accuracies a(1) <= ... <= a(B): the one-sided lower bound is
-    a(ceil((1 - c) * B)) and the one-sided upper bound is a(ceil(c * B)),
-    1-based (B = 10,000, k = 5: a(100) and a(9900)).
+    The same seed is used for every configuration. Confidence c = max(1 -
+    alpha/k, confidence_floor), exact (fractions): the owner chose a 99%
+    one-sided bound (D47 (e)), and 1 - 0.05/k once k > 5 makes that
+    stricter; a looser floor is refused. Quantile rule, nearest rank on the B sorted resample accuracies
+    a(1) <= ... <= a(B): the one-sided lower bound is a(ceil((1 - c) * B))
+    and the one-sided upper bound is a(ceil(c * B)), 1-based (B = 10,000,
+    c = 99%: a(100) and a(9900)).
   * Bound verdict: PASS if lower >= T, FAIL if upper < T, else UNDECIDED.
     UNDECIDED is a no-go; there is no extension.
   * Guards: each music level's point accuracy (pooled over its items) >=
@@ -53,35 +68,48 @@ are not the frozen, complete, declared run:
 
   * the rule file is not a valid oab-asr-phase1-rule/1 (a missing or
     ill-typed field, a FILL IN, duplicate configurations), or, outside
-    --rehearsal, it is a rehearsal rule or it loosens D47's recorded rule
-    (D47_RULE: T >= 95%, alpha <= 0.05, >= 10,000 resamples, >= 40 sources,
-    three music levels, >= 12 sources per level, floor gap <= 5 points,
-    held cap <= 1%, an N100 host);
+    --rehearsal, it is a rehearsal rule, its sha256 is not the one D47 item
+    (e) records, or it loosens D47's recorded rule (D47_RULE: T >= 95%,
+    alpha <= 0.05, a confidence floor >= 99%, >= 10,000 resamples, >= 40
+    sources, three music levels, >= 12 sources per level, floor gap <= 5
+    points, held cap <= 1%, criterion 2's caps, step 6's patron load, an N100
+    host with no NVIDIA GPU);
   * this file, a scoring module on disk or num2words differ from the hashes
     and version the rule froze (the judge counts corpus words with
     metrics.norm_words, so it must be the frozen normalisation);
   * the corpus file's sha256 is not the rule's;
   * the corpus fails the rule: a speech item without a reference, source or
-    music_level; a level that is not declared (or a corpus music_levels list
-    that differs from the rule's); fewer sources than the minimum; a level
-    with fewer sources than its minimum; a source over the word cap;
+    music_level; a level that is not declared, or (outside --rehearsal) no
+    corpus music_levels list, or one that differs from the rule's; fewer
+    sources than the minimum; a level with fewer sources than its minimum; a
+    source over the word cap;
   * a row of a declared configuration (any thread count) is not re-scored by
     this rule's code: no stamp, a different scoring_code_sha256 or
-    scoring_deps, NOT_RESCORED, no rescored_utc, or re-scored against
-    another corpus (rescore_corpus_sha256);
+    scoring_deps, NOT_RESCORED, no rescored_utc, re-scored against another
+    corpus (rescore_corpus_sha256), or against another version of its
+    reference file (reference_sha256, not the corpus file's now: a corrected
+    reference means re-scoring every candidate, Appendix E rule 10);
   * such a row ran from another corpus file (corpus_sha256), or its source,
     music_level or ref_words disagree with the corpus, or its item is not a
-    speech item of the corpus;
+    speech item of the corpus; or it ran before the rule's frozen_utc;
   * such a row is continuous (loops != 1, or several items): the rule
     cannot be computed from one error total over many items;
+  * such a row has an ill-typed field the judgement reads (threads, items,
+    sub/del/ins/ref_words, or a gated row's gate_held_lost_words, which must
+    be missing, null or a count from 0 to ref_words), or a run_id that does
+    not name its run.py invocation (run_tag), engine and thread count;
   * an item appears more than once for one configuration and thread count:
     every attempt is reported, none is picked; judge each complete attempt
     in its own invocation;
-  * a declared configuration has rows at its judged thread count but not one
-    for every corpus speech item (a configuration with none at all is "NOT
-    RUN", not PASS, and still counts in k);
-  * a "supplied" thread count is not given, or --threads names an unknown
-    configuration or one whose count the rule fixed.
+  * a declared configuration's rows at its judged thread count come from
+    more than one run.py invocation (attempts are never mixed), or do not
+    cover every corpus speech item, or the files hold rows of it only at
+    other thread counts (a configuration with none at all is "NOT RUN", not
+    PASS, and still counts in k);
+  * a "sweep" configuration without --sweep rows of it, or whose sweep rows
+    are not one complete idle clips run from this corpus after the rule was
+    frozen (several invocations, a missing or repeated item at a count, a
+    declared patron load, a missing CPU or RTF figure).
 
 A row of a configuration that is not declared (another engine, or the same
 preset with other parameters) is never judged; it is counted and listed.
@@ -91,12 +119,15 @@ Rows that CANNOT COUNT (a PASS becomes UNDECIDED), each decided on what it
 says about the accuracy figure or the conditions D47 requires:
 
   * not the required host (host.cpu without the rule's substring, or an
-    NVIDIA GPU loaded when the rule says none): dev-host and GTX 1080 figures
-    never count;
+    NVIDIA GPU loaded): dev-host and GTX 1080 figures never count; the same
+    for the sweep rows a thread count was chosen from;
   * REFERENCE_NOT_HUMAN_VERIFIED, reference.human_verified not true, or a
     corpus reference that tools/refs.py verified() rejects;
   * no load block, or load.status not HELD (the LOAD_* flags are read through
-    it): not shown to be under step 6's patron load;
+    it), or HELD against less than the rule's load (load.required or
+    load.asked below its audio and caption clients, set on rescore.py's
+    command line, or load.margin_after_s below its margin): not shown to be
+    under step 6's patron load;
   * a gated row with gate_held_lost_words missing: the held words cannot be
     counted against the cap;
   * INVALIDATING flags below, and any flag this file does not know (fail
@@ -121,6 +152,7 @@ SPIKE = os.path.dirname(HERE)
 REPO = os.path.dirname(os.path.dirname(SPIKE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(SPIKE, "tools"))
+import load_report  # noqa: E402  (REQUIRE: step 6's patron load)
 import metrics  # noqa: E402
 import refs as refs_tool  # noqa: E402
 import rescore  # noqa: E402  (SCORING_CODE and the stamp; imports run)
@@ -128,13 +160,20 @@ import rescore  # noqa: E402  (SCORING_CODE and the stamp; imports run)
 SCHEMA = "oab-asr-phase1-rule/1"
 STAMP = "REHEARSAL - NOT A PHASE 1 RESULT"
 FILL = "FILL IN"
+MARK = "judged rule sha256"  # how D47 item (e) records the rule in force: MARK `<64 hex>`
+D47_ROW = "| (e) | Phase 1 accuracy pass threshold |"  # the D47 item (e) row of DECISIONS.md
 VERDICTS = ("PASS", "FAIL", "UNDECIDED")
 
 # D47 item (e) as the owner set it on 2026-12-14. Outside --rehearsal a rule may
 # tighten any of these, never loosen one (changing them is the owner's, and a code change).
-D47_RULE = {"threshold_accuracy_min": 0.95, "alpha_max": 0.05, "resamples_min": 10000, "min_sources_min": 40,
-            "music_levels": 3, "min_sources_per_level_min": 12, "level_floor_gap_max": 0.05,
-            "held_lost_share_max_max": 0.01, "host": "N100"}
+# confidence_floor: the owner's 99% (D47 (e)), a floor under 1 - alpha/k.
+# criterion_2: D47 criterion 2's caps. load: step 6 (load_report.REQUIRE, one 60 s report window after the row).
+D47_RULE = {"threshold_accuracy_min": 0.95, "alpha_max": 0.05, "confidence_floor_min": 0.99, "resamples_min": 10000,
+            "min_sources_min": 40, "music_levels": 3, "min_sources_per_level_min": 12, "level_floor_gap_max": 0.05,
+            "held_lost_share_max_max": 0.01, "host": "N100", "no_nvidia_gpu": True,
+            "criterion_2": {"cpu_core_s_per_audio_s_max": 2.0, "rtf_max": 0.5},
+            "load": {"audio": load_report.REQUIRE["audio"], "captions": load_report.REQUIRE["captions"],
+                     "margin_after_s": 60.0}}
 
 # Flags that stop a row counting. Each says why the row is not the configuration's
 # accuracy under the conditions D47 requires.
@@ -165,6 +204,7 @@ LOAD_FLAGS = ("LOAD_NOT_HELD", "LOAD_NOT_COVERED", "LOAD_REPORT_MISMATCH", "LOAD
 REFUSING_FLAGS = ("NOT_RESCORED",)
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
+_TAG = re.compile(r"^(\d{8}T\d{6})-")  # run.py's run_tag, the start of every run_id of one invocation
 
 
 class Refuse(Exception):
@@ -214,6 +254,44 @@ def _int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _fin(x):
+    """A finite number (JSON may carry NaN or Infinity)."""
+    return _num(x) and math.isfinite(x)
+
+
+def parse_utc(s):
+    """An ISO 8601 time with its UTC offset, as run.py and the template write it; None otherwise."""
+    try:
+        t = dt.datetime.fromisoformat(s) if isinstance(s, str) else None
+    except ValueError:
+        return None
+    return t if t is not None and t.tzinfo is not None else None
+
+
+def run_tag(r):
+    """The run.py invocation a row came from: the run_tag its run_id starts with
+    (run.py one(): <run_tag>-<engine>-t<threads>-...), or None when the run_id
+    does not also name the row's engine and thread count."""
+    rid = r.get("run_id")
+    m = _TAG.match(rid) if isinstance(rid, str) else None
+    if not m or not rid.startswith(f"{m.group(1)}-{r.get('engine')}-t{r.get('threads')}-"):
+        return None
+    return m.group(1)
+
+
+def host_problems(r, rule):
+    """Why the row did not run on the rule's host ([] when it did)."""
+    h, rh = rule["host"], r.get("host") or {}
+    out = []
+    cpu = rh.get("cpu") or ""
+    if not isinstance(cpu, str) or h["cpu_model_contains"] not in cpu:
+        out.append(f"not the required host: CPU {cpu or 'unrecorded'!r} lacks {h['cpu_model_contains']!r} "
+                   f"(dev-host figures never count)")
+    if h["no_nvidia_gpu"] and rh.get("nvidia_gpus_loaded") != 0:
+        out.append("an NVIDIA GPU was loaded on the host, or it is not recorded (GTX 1080 figures never count)")
+    return out
+
+
 def rule_problems(rule, rehearsal):
     """Every reason the rule file cannot be used ([] = usable)."""
     p = []
@@ -229,6 +307,8 @@ def rule_problems(rule, rehearsal):
     for k in ("frozen_by", "frozen_utc"):
         if not isinstance(rule.get(k), str) or not rule[k].strip():
             p.append(f"{k} must name who froze the rule and when")
+    if isinstance(rule.get("frozen_utc"), str) and not has_fill(rule["frozen_utc"]) and parse_utc(rule["frozen_utc"]) is None:
+        p.append("frozen_utc must be an ISO 8601 time with its UTC offset (e.g. 2026-12-20T09:00:00+00:00)")
     if not isinstance(rule.get("judged_run"), str) or not rule["judged_run"].strip():
         p.append("judged_run must say which run is judged, declared in advance (Appendix E rule 8)")
     if rule.get("mode") != "clips":
@@ -238,6 +318,8 @@ def rule_problems(rule, rehearsal):
         p.append("threshold_accuracy must be a fraction between 0 and 1 (0.95 = 95% word accuracy)")
     if not (_num(alpha) and 0 < alpha < 1):
         p.append("alpha must be between 0 and 1")
+    if not (_num(rule.get("confidence_floor")) and 0 < rule["confidence_floor"] < 1):
+        p.append("confidence_floor must be a fraction (0.99: no bound is taken below 99%, however small k)")
     cfgs = rule.get("configurations")
     if not isinstance(cfgs, list) or not cfgs:
         p.append("configurations must list at least one declared configuration")
@@ -256,8 +338,9 @@ def rule_problems(rule, rehearsal):
         if not isinstance(c.get("engine"), str) or not c["engine"]:
             p.append(f"{where}.engine must be a run.py engine preset")
         th = c.get("threads")
-        if not ((_int(th) and th >= 1) or th == "supplied"):
-            p.append(f"{where}.threads must be a thread count or 'supplied' (given as --threads ID=N)")
+        if not ((_int(th) and th >= 1) or th == "sweep"):
+            p.append(f"{where}.threads must be a thread count or 'sweep' (the lowest count meeting criterion 2 in "
+                     f"the step 5 sweep, computed from --sweep)")
         for k in ("gate_params", "punct_params"):
             if k not in c or not (c[k] is None or isinstance(c[k], dict)):
                 p.append(f"{where}.{k} must be present: an object, or null for none")
@@ -294,6 +377,16 @@ def rule_problems(rule, rehearsal):
         p.append("guards.level_floor_gap must be a fraction (0.05 = 5 points)")
     if not (_num(g.get("held_lost_share_max")) and 0 <= g["held_lost_share_max"] < 1):
         p.append("guards.held_lost_share_max must be a fraction (0.01 = 1%)")
+    c2 = rule.get("criterion_2") or {}
+    for k in ("cpu_core_s_per_audio_s_max", "rtf_max"):
+        if not (_num(c2.get(k)) and c2[k] > 0):
+            p.append(f"criterion_2.{k} must be a positive number (D47 criterion 2's cap)")
+    ld = rule.get("load") or {}
+    for k in ("audio", "captions"):
+        if not (_int(ld.get(k)) and ld[k] >= 1):
+            p.append(f"load.{k} must be the least {k} clients a row's patron-load check required (step 6)")
+    if not (_num(ld.get("margin_after_s")) and ld["margin_after_s"] >= 0):
+        p.append("load.margin_after_s must be the least load, in seconds, shown past each row's end")
     h = rule.get("host") or {}
     if not isinstance(h.get("cpu_model_contains"), str) or not h["cpu_model_contains"]:
         p.append("host.cpu_model_contains must name the required CPU (e.g. N100)")
@@ -334,6 +427,16 @@ def loosened(rule):
         p.append(f"guards.held_lost_share_max {g['held_lost_share_max']} is above D47's {d['held_lost_share_max_max']}")
     if d["host"] not in rule["host"]["cpu_model_contains"]:
         p.append(f"host.cpu_model_contains {rule['host']['cpu_model_contains']!r} is not D47's {d['host']} (Phase 1 runs on the N100)")
+    if rule["host"]["no_nvidia_gpu"] is not d["no_nvidia_gpu"]:
+        p.append("host.no_nvidia_gpu is not true: GTX 1080 figures never count (Appendix E rule 9)")
+    if rule["confidence_floor"] < d["confidence_floor_min"]:
+        p.append(f"confidence_floor {rule['confidence_floor']} is below D47's {d['confidence_floor_min']} (99% for up to 5)")
+    for k, cap in d["criterion_2"].items():
+        if rule["criterion_2"][k] > cap:
+            p.append(f"criterion_2.{k} {rule['criterion_2'][k]} is above D47's {cap}")
+    for k, least in d["load"].items():
+        if rule["load"][k] < least:
+            p.append(f"load.{k} {rule['load'][k]} is below step 6's {least}")
     return p
 
 
@@ -346,6 +449,25 @@ def disk_state():
     """The hashes the judge checks against the rule, as they are on disk now."""
     return {"judge_sha256": sha256_file(os.path.abspath(__file__)), "scoring_code_sha256": rescore.scoring_code_sha256(),
             "scoring_deps": rescore.scoring_deps()}
+
+
+def recorded_rule_sha(path):
+    """The rule sha256 D47 item (e) records in DECISIONS.md (MARK `<hex>`), or None
+    when it records none yet. Refuses a file without exactly one D47 (e) row, or
+    a row that records more than one: exactly one rule is in force."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise Refuse(f"{path} cannot be read ({e}): the rule's sha256 is checked against D47 item (e) there")
+    rows = [x for x in lines if x.startswith(D47_ROW)]
+    if len(rows) != 1:
+        raise Refuse(f"{path} has {len(rows)} D47 item (e) rows ({D47_ROW!r}); the judge needs exactly one")
+    shas = sorted(set(re.findall(re.escape(MARK) + r" `([0-9a-f]{64})`", rows[0])))
+    if len(shas) > 1:
+        raise Refuse(f"D47 item (e) records {len(shas)} {MARK}s ({', '.join(x[:16] for x in shas)}): exactly one rule "
+                     f"is in force; write a superseded one's sha256 there in other words")
+    return shas[0] if shas else None
 
 
 # ---------------------------------------------------------------- corpus
@@ -371,7 +493,7 @@ def corpus_view(c, sha, read_ref, source_field="source", level_field="music_leve
     items, ref_shas = {}, []
     for it in c.get("items") or []:
         v = {"kind": it.get("kind"), "source": it.get(source_field), "music_level": it.get(level_field),
-             "ref": it.get("ref"), "words": None, "verified": None, "ref_error": None}
+             "ref": it.get("ref"), "words": None, "verified": None, "ref_error": None, "ref_sha256": None}
         if v["kind"] == "speech" and it.get("ref"):
             try:
                 ref, rsha = read_ref(it["ref"])
@@ -381,6 +503,7 @@ def corpus_view(c, sha, read_ref, source_field="source", level_field="music_leve
                 continue
             v["words"] = sum(len(metrics.norm_words(w)) for w, _s, _e in ref.get("words") or [])
             v["verified"] = refs_tool.verified(ref)
+            v["ref_sha256"] = rsha
             ref_shas.append(f"{it['id']} {rsha}")
         items[it["id"]] = v
     digest = hashlib.sha256("\n".join(sorted(ref_shas)).encode()).hexdigest()
@@ -388,7 +511,7 @@ def corpus_view(c, sha, read_ref, source_field="source", level_field="music_leve
             "fields": [source_field, level_field]}
 
 
-def corpus_problems(cv, rule):
+def corpus_problems(cv, rule, rehearsal=False):
     rc = rule["corpus"]
     labels = [x["label"] for x in rc["music_levels"]]
     p = []
@@ -405,7 +528,11 @@ def corpus_problems(cv, rule):
             p.append(f"corpus speech item {i} has no {lf}")
         elif v["music_level"] not in labels:
             p.append(f"corpus speech item {i}: {lf} {v['music_level']!r} is not a level the rule declares")
-    if cv.get("music_levels") is not None and sorted(cv["music_levels"]) != sorted(labels):
+    if cv.get("music_levels") is None:
+        if not rehearsal:
+            p.append("the corpus has no top-level music_levels list: a Phase 1 corpus declares its levels "
+                     "(README.md \"Corpus\")")
+    elif not isinstance(cv["music_levels"], list) or sorted(map(str, cv["music_levels"])) != sorted(labels):
         p.append(f"the corpus's music_levels {cv['music_levels']} are not the rule's {labels}")
     if p:
         return p
@@ -455,17 +582,46 @@ def bound_verdict(lo, hi, T):
 
 # ---------------------------------------------------------------- rows
 
-def row_refusals(r, cv, rule, rehearsal, waived):
+def clips_refusal(r):
+    """Why the row is not one clips-mode item ('' when it is)."""
+    its = r.get("items")
+    if not isinstance(its, list) or not all(isinstance(x, str) for x in its):
+        return "items is not a list of corpus item ids"
+    if r.get("loops", 1) != 1 or len(its) != 1:
+        return (f"a continuous row ({len(its)} items, loops {r.get('loops')}): only clips-mode rows (one item, "
+                f"loops 1) can be judged")
+    return ""
+
+
+def frozen_refusal(r, rule, rehearsal, waived, what):
+    """Why the row's run time does not follow the rule's freezing ('' when it does)."""
+    t = parse_utc(r.get("utc"))
+    if t is None:
+        return "no utc (when the row ran)"
+    if t < parse_utc(rule["frozen_utc"]):
+        if rehearsal:
+            waived.add(f"{what} run before the rule's frozen_utc are used (a rehearsal rule is written after its runs)")
+            return ""
+        return f"ran before the rule was frozen ({rule['frozen_utc']}): the rule is frozen before step 5"
+    return ""
+
+
+def row_refusals(r, cv, rule, rehearsal, waived, gated):
     """Why this row of a declared configuration cannot be judged at all (the caller names the row)."""
     p = []
     rc = rule["corpus"]
-    if r.get("loops", 1) != 1 or len(r.get("items") or []) != 1:
-        return [f"a continuous row ({len(r.get('items') or [])} items, loops {r.get('loops')}): only clips-mode "
-                f"rows (one item, loops 1) can be judged"]
+    why = clips_refusal(r)
+    if why:
+        return [why]
     item = r["items"][0]
     ci = cv["items"].get(item)
     if ci is None or ci["kind"] != "speech":
         p.append(f"item {item} is not a speech item of this corpus")
+    if not _int(r.get("threads")) or r["threads"] < 1:
+        p.append("threads is missing or not a thread count")
+    elif run_tag(r) is None:
+        p.append("its run_id does not name a run.py invocation, its engine and its thread count: attempts cannot be "
+                 "told apart")
     for f in REFUSING_FLAGS:
         if f in (r.get("flags") or []):
             p.append(f"{f}: rescore.py could not re-score it (its transcript is missing)")
@@ -473,14 +629,22 @@ def row_refusals(r, cv, rule, rehearsal, waived):
         p.append("not re-scored with a stamping rescore.py (no rescored_utc or scoring_code_sha256)")
     else:
         if canon(r["scoring_code_sha256"]) != canon(rule["scoring_code_sha256"]):
-            diff = sorted(k for k in set(rule["scoring_code_sha256"]) | set(r["scoring_code_sha256"])
-                          if rule["scoring_code_sha256"].get(k) != r["scoring_code_sha256"].get(k))
+            sc = r["scoring_code_sha256"] if isinstance(r["scoring_code_sha256"], dict) else {}
+            diff = sorted(k for k in set(rule["scoring_code_sha256"]) | set(sc)
+                          if rule["scoring_code_sha256"].get(k) != sc.get(k))
             p.append(f"re-scored by other scoring code than the rule froze ({', '.join(diff)})")
         if canon(r.get("scoring_deps")) != canon(rule["scoring_deps"]):
             p.append(f"re-scored with num2words {(r.get('scoring_deps') or {}).get('num2words')}, "
                      f"not the rule's {rule['scoring_deps'].get('num2words')}")
         if r.get("rescore_corpus_sha256") != rc["sha256"]:
-            p.append(f"re-scored against another corpus file (rescore_corpus_sha256)")
+            p.append("re-scored against another corpus file (rescore_corpus_sha256)")
+        if ci is not None and ci["kind"] == "speech":
+            if r.get("reference_sha256") is None:
+                p.append("no reference_sha256: re-scored by a rescore.py that does not record the reference it scored "
+                         "against")
+            elif canon(r["reference_sha256"]) != canon({item: ci["ref_sha256"]}):
+                p.append("re-scored against another version of its reference file (reference_sha256): after a "
+                         "correction, re-score every candidate (Appendix E rule 10)")
     for k, want in (("corpus_sha256", rc["sha256"]), ("source", ci and ci["source"]), ("music_level", ci and ci["music_level"])):
         if k not in r:
             if rehearsal:
@@ -489,25 +653,24 @@ def row_refusals(r, cv, rule, rehearsal, waived):
                 p.append(f"no {k}: run by a run.py older than the Phase 1 corpus fields")
         elif r[k] != want and ci is not None:
             p.append(f"{k} {r[k]!r} is not the corpus's {want!r}")
+    why = frozen_refusal(r, rule, rehearsal, waived, "rows")
+    if why:
+        p.append(why)
     for k in ("sub", "del", "ins", "ref_words"):
         if not _int(r.get(k)) or r[k] < 0:
-            p.append(f"{k} is missing")
+            p.append(f"{k} is missing or not a count")
     if ci is not None and _int(r.get("ref_words")) and ci["words"] is not None and r["ref_words"] != ci["words"]:
         p.append(f"ref_words {r['ref_words']} but the corpus reference has {ci['words']} words: "
                  f"scored against another reference")
+    h = r.get("gate_held_lost_words")
+    if gated and h is not None and not (_int(h) and 0 <= h and (not _int(r.get("ref_words")) or h <= r["ref_words"])):
+        p.append(f"gate_held_lost_words {h!r} is not a count from 0 to the row's ref_words")
     return p
 
 
 def cannot_count(r, rule, ci, gated):
     """(reason, ...) this row cannot count toward a PASS; [] when it can."""
-    out = []
-    h = rule["host"]
-    cpu = (r.get("host") or {}).get("cpu") or ""
-    if h["cpu_model_contains"] not in cpu:
-        out.append(f"not the required host: CPU {cpu or 'unrecorded'!r} lacks {h['cpu_model_contains']!r} "
-                   f"(dev-host figures never count)")
-    if h["no_nvidia_gpu"] and (r.get("host") or {}).get("nvidia_gpus_loaded"):
-        out.append("an NVIDIA GPU was loaded on the host (GTX 1080 figures never count)")
+    out = host_problems(r, rule)
     flags = r.get("flags") or []
     for f in sorted(flags):
         if f in LOAD_FLAGS or f in NOTED or f in REFUSING_FLAGS:
@@ -523,20 +686,132 @@ def cannot_count(r, rule, ci, gated):
     elif ld.get("status") != "HELD":
         out.append(f"patron load {ld.get('status')} ({'/'.join(ld.get('problems') or []) or 'no reason'}): "
                    f"not shown to be under step 6 load")
+    else:
+        # HELD is judged against what rescore.py's command line required: hold it to the rule's load
+        lm = rule["load"]
+        for k in ("audio", "captions"):
+            req, ask = (ld.get("required") or {}).get(k), (ld.get("asked") or {}).get(k)
+            if not (_fin(req) and req >= lm[k] and _fin(ask) and ask >= lm[k]):
+                out.append(f"patron load HELD against {ask} {k} clients asked and {req} required, below the rule's "
+                           f"{lm[k]} (rescore.py --load-require-{k}): not step 6's load")
+        m = ld.get("margin_after_s")
+        if not (_fin(m) and m >= lm["margin_after_s"]):
+            out.append(f"patron load HELD with {m} s shown past the row's end, below the rule's {lm['margin_after_s']:g} s "
+                       f"(rescore.py --load-margin-s)")
     if gated and r.get("gate_held_lost_words") is None:
         out.append("gated row without gate_held_lost_words: its held words cannot be counted against the cap")
     return out
 
 
+# ---------------------------------------------------------------- the thread count
+
+def sweep_threads(cfgs, sweep, cv, rule, rehearsal, waived):
+    """For each 'sweep' configuration, its step 5 sweep figures per thread count
+    and the lowest count within criterion 2's caps (None: none is). Returns
+    ({id: sweep summary}, problems that refuse the judgement, {ignored: n})."""
+    caps = rule["criterion_2"]
+    speech_ids = sorted(i for i, v in cv["items"].items() if v["kind"] == "speech")
+    out, p, ignored = {}, [], {}
+    want = {config_key(c): c for c in cfgs if c["threads"] == "sweep"}
+    if want and not sweep:
+        return {}, [f"configuration {c['id']}: its thread count is the lowest meeting criterion 2 in the step 5 sweep: "
+                    f"give that sweep's results with --sweep" for c in want.values()], {}
+    mine = {c["id"]: [] for c in want.values()}
+    bad = {}
+    for where, r in sweep:
+        c = want.get(config_key(r)) if r.get("kind") == "speech" else None
+        if c is None:
+            key = "sweep rows not used (another kind, or not a 'sweep' configuration)"
+            ignored[key] = ignored.get(key, 0) + 1
+            continue
+        why = [clips_refusal(r)]
+        if not why[0]:
+            ci = cv["items"].get(r["items"][0])
+            if ci is None or ci["kind"] != "speech":
+                why.append(f"item {r['items'][0]} is not a speech item of this corpus")
+        if not _int(r.get("threads")) or r["threads"] < 1:
+            why.append("threads is missing or not a thread count")
+        elif run_tag(r) is None:
+            why.append("its run_id does not name a run.py invocation, its engine and its thread count")
+        for k in ("cpu_core_s_per_audio_s", "rtf", "audio_s", "tail_s"):
+            if not (_fin(r.get(k)) and r[k] >= 0):
+                why.append(f"{k} is missing or not a number: criterion 2 cannot be computed")
+        if r.get("load_report_declared") or r.get("load"):
+            why.append("it ran under a declared patron load: step 6, not the idle step 5 sweep")
+        if "corpus_sha256" not in r:
+            if rehearsal:
+                waived.add("sweep rows without corpus_sha256 (they predate it) are used")
+            else:
+                why.append("no corpus_sha256: run by a run.py older than the Phase 1 corpus fields")
+        elif r["corpus_sha256"] != rule["corpus"]["sha256"]:
+            why.append("ran from another corpus file (corpus_sha256)")
+        why.append(frozen_refusal(r, rule, rehearsal, waived, "sweep rows"))
+        for x in why:
+            if x:
+                bad.setdefault("sweep: " + x, []).append(where)
+        mine[c["id"]].append((where, r))
+    for x, ws in bad.items():
+        p.append(f"{x} ({len(ws)} row(s): {', '.join(ws[:3])}{' ...' if len(ws) > 3 else ''})")
+    if p:
+        return {}, p, ignored
+    for c in want.values():
+        cid, rs = c["id"], mine[c["id"]]
+        if not rs:
+            p.append(f"configuration {cid}: the --sweep files have no row of it, so its thread count cannot be computed")
+            continue
+        tags = sorted({run_tag(r) for _w, r in rs})
+        if len(tags) > 1:
+            if rehearsal:
+                waived.add(f"configuration {cid}: sweep rows of {len(tags)} run.py invocations ({', '.join(tags)}) are used together")
+            else:
+                p.append(f"configuration {cid}: sweep rows from {len(tags)} run.py invocations ({', '.join(tags)}): "
+                         f"the sweep is one run; give one complete attempt")
+        by = {}
+        for where, r in rs:
+            by.setdefault(r["threads"], {}).setdefault(r["items"][0], []).append(where)
+        counts = []
+        for t in sorted(by):
+            dup = sorted(i for i, ws in by[t].items() if len(ws) > 1)
+            miss = sorted(set(speech_ids) - set(by[t]))
+            if dup:
+                p.append(f"configuration {cid}, sweep at {t} threads: item(s) {', '.join(dup[:5])} appear more than once")
+            if miss:
+                p.append(f"configuration {cid}, sweep at {t} threads: {len(miss)} corpus speech item(s) have no row "
+                         f"({', '.join(miss[:5])}{' ...' if len(miss) > 5 else ''}): an incomplete sweep cannot choose")
+            tr = [r for _w, r in rs if r["threads"] == t]
+            sec = sum(r["audio_s"] + r["tail_s"] for r in tr)
+            cpu = sum(r["cpu_core_s_per_audio_s"] * (r["audio_s"] + r["tail_s"]) for r in tr) / sec if sec else None
+            rtf = sum(r["rtf"] * (r["audio_s"] + r["tail_s"]) for r in tr) / sec if sec else None
+            ok = cpu is not None and rtf is not None and cpu <= caps["cpu_core_s_per_audio_s_max"] and rtf <= caps["rtf_max"]
+            hp = sorted({x for r in tr for x in host_problems(r, rule)})
+            counts.append({"threads": t, "rows": len(tr), "cpu_core_s_per_audio_s": dec(cpu, 4), "rtf": dec(rtf, 4),
+                           "meets_criterion_2": ok, "host_problems": hp})
+        chosen = next((x for x in counts if x["meets_criterion_2"]), None)
+        out[cid] = {"run_tags": tags, "counts": counts, "chosen": chosen["threads"] if chosen else None,
+                    "host_problems": chosen["host_problems"] if chosen else [],
+                    "rule": f"the lowest count whose audio-weighted means are <= {caps['cpu_core_s_per_audio_s_max']:g} "
+                            f"core-s per audio-s and RTF <= {caps['rtf_max']:g}"}
+    return out, p, ignored
+
+
 # ---------------------------------------------------------------- the judgement
 
-def evaluate(rule, rule_sha, cv, rows, threads_arg=None, rehearsal=False, disk=None, inputs=None):
+def evaluate(rule, rule_sha, cv, rows, sweep=None, rehearsal=False, disk=None, inputs=None, recorded=None,
+             sweep_inputs=None):
     """The judgement as one dict (written as JSON, rendered as markdown).
-    rows: [(where, row)] in input order. Raises Refuse."""
-    threads_arg = dict(threads_arg or {})
+    rows, sweep: [(where, row)] in input order (sweep: step 5's rows, for the
+    'sweep' configurations). recorded: the rule sha256 D47 item (e) records
+    (recorded_rule_sha). Raises Refuse."""
     p = rule_problems(rule, rehearsal)
     if p:
         raise Refuse(["rule file: " + x for x in p])
+    if not rehearsal:
+        if recorded is None:
+            p.append(f"D47 item (e) records no rule yet: freeze it by writing \"{MARK} `{rule_sha}`\" there "
+                     f"(DECISIONS.md), before step 5")
+        elif recorded != rule_sha:
+            p.append(f"the rule file is {rule_sha[:16]}, not the {recorded[:16]} D47 item (e) records: a rule changed "
+                     f"after freezing is not the rule")
     disk = disk if disk is not None else disk_state()
     if disk["judge_sha256"] != rule["judge_sha256"]:
         p.append(f"harness/judge.py on disk is {disk['judge_sha256'][:16]}, not the {rule['judge_sha256'][:16]} the rule froze")
@@ -549,33 +824,21 @@ def evaluate(rule, rule_sha, cv, rows, threads_arg=None, rehearsal=False, disk=N
         p.append(f"the corpus file is {cv['sha256'][:16]}, not the {rule['corpus']['sha256'][:16]} the rule froze")
     if p:
         raise Refuse(p)
-    p = corpus_problems(cv, rule)
+    p = corpus_problems(cv, rule, rehearsal)
     if p:
         raise Refuse(["corpus fails the rule: " + x for x in p])
 
     cfgs = rule["configurations"]
     k = len(cfgs)
-    by_id = {c["id"]: c for c in cfgs}
-    for cid in sorted(threads_arg):
-        if cid not in by_id:
-            p.append(f"--threads {cid}=...: no declared configuration is called {cid!r}")
-        elif by_id[cid]["threads"] != "supplied":
-            p.append(f"--threads {cid}=...: the rule fixed its thread count at {by_id[cid]['threads']}")
-    judged_threads = {}
-    for c in cfgs:
-        if c["threads"] == "supplied":
-            if c["id"] not in threads_arg:
-                p.append(f"configuration {c['id']}: its thread count is supplied at judge time: give --threads {c['id']}=N "
-                         f"(the lowest count meeting criterion 2 in the step 5 sweep)")
-            judged_threads[c["id"]] = threads_arg.get(c["id"])
-        else:
-            judged_threads[c["id"]] = c["threads"]
+    waived = set()
+    sw, p, ignored = sweep_threads(cfgs, sweep or [], cv, rule, rehearsal, waived)
     if p:
         raise Refuse(p)
+    judged_threads = {c["id"]: (sw[c["id"]]["chosen"] if c["threads"] == "sweep" else c["threads"]) for c in cfgs}
 
     by_key = {config_key(c): c for c in cfgs}
     mine = {c["id"]: [] for c in cfgs}
-    ignored, waived, bad = {}, set(), {}
+    bad = {}
     for where, r in rows:
         if r.get("kind") != "speech":
             key = f"{r.get('kind')} rows (criterion 5, not judged here)"
@@ -585,12 +848,14 @@ def evaluate(rule, rule_sha, cv, rows, threads_arg=None, rehearsal=False, disk=N
         if c is None:
             gp = r.get("gate_params")
             what = f"{r.get('engine')}" + (f" gate {canon(gp)}" if gp else "")
-            if any(cc["engine"] == r.get("engine") for cc in cfgs):
-                what += " (a declared engine with other parameters)"
+            for cc in cfgs:
+                if cc["engine"] == r.get("engine"):
+                    diff = [f for f in ("gate_params", "punct_params", "endpoint_rules_s") if canon(cc[f]) != canon(r.get(f))]
+                    what += f" (declared {cc['id']} with other {', '.join(diff)}: {', '.join(canon(r.get(f)) for f in diff)})"
             key = f"speech rows of an undeclared configuration: {what}"
             ignored[key] = ignored.get(key, 0) + 1
             continue
-        for x in row_refusals(r, cv, rule, rehearsal, waived):
+        for x in row_refusals(r, cv, rule, rehearsal, waived, c["gate_params"] is not None):
             bad.setdefault(x, []).append(where)
         mine[c["id"]].append((where, r))
     for x, ws in bad.items():
@@ -598,6 +863,7 @@ def evaluate(rule, rule_sha, cv, rows, threads_arg=None, rehearsal=False, disk=N
     if p:
         raise Refuse(p)
     speech_ids = sorted(i for i, v in cv["items"].items() if v["kind"] == "speech")
+    tags = {}
     for cid in sorted(mine):
         seen = {}
         for where, r in mine[cid]:
@@ -606,33 +872,52 @@ def evaluate(rule, rule_sha, cv, rows, threads_arg=None, rehearsal=False, disk=N
             if len(ws) > 1:
                 p.append(f"configuration {cid}, {th} threads: item {item} appears {len(ws)} times ({', '.join(ws)}): "
                          f"report every attempt, judge each complete attempt on its own")
-        at = {r["items"][0] for _w, r in mine[cid] if r["threads"] == judged_threads[cid]}
-        if at and set(speech_ids) - at:
-            miss = sorted(set(speech_ids) - at)
-            p.append(f"configuration {cid}, {judged_threads[cid]} threads: {len(miss)} corpus speech item(s) have no row "
+        jt = judged_threads[cid]
+        at = [r for _w, r in mine[cid] if r["threads"] == jt]
+        if jt is not None and mine[cid] and not at:
+            p.append(f"configuration {cid}: the judged files hold its rows at {sorted({r['threads'] for _w, r in mine[cid]})} "
+                     f"threads but none at its judged {jt}: give the run at {jt} threads")
+        tags[cid] = sorted({run_tag(r) for r in at})
+        if len(tags[cid]) > 1:
+            if rehearsal:
+                waived.add(f"configuration {cid}: rows of {len(tags[cid])} run.py invocations ({', '.join(tags[cid])}) "
+                           f"are judged together")
+            else:
+                p.append(f"configuration {cid}, {jt} threads: rows from {len(tags[cid])} run.py invocations "
+                         f"({', '.join(tags[cid])}): attempts are never mixed; judge each complete attempt on its own")
+        got = {r["items"][0] for r in at}
+        if got and set(speech_ids) - got:
+            miss = sorted(set(speech_ids) - got)
+            p.append(f"configuration {cid}, {jt} threads: {len(miss)} corpus speech item(s) have no row "
                      f"({', '.join(miss[:5])}{' ...' if len(miss) > 5 else ''}): an incomplete run cannot be judged")
     if p:
         raise Refuse(p)
 
     T = Fraction(str(rule["threshold_accuracy"]))
-    conf = 1 - Fraction(str(rule["alpha"])) / k
-    out_cfgs = [judge_config(c, judged_threads[c["id"]], mine[c["id"]], cv, rule, T, conf) for c in cfgs]
+    conf = max(1 - Fraction(str(rule["alpha"])) / k, Fraction(str(rule["confidence_floor"])))
+    out_cfgs = [judge_config(c, judged_threads[c["id"]], mine[c["id"]], cv, rule, T, conf, sw.get(c["id"]), tags[c["id"]])
+                for c in cfgs]
     met = (not rehearsal) and any(c["verdict"] == "PASS" for c in out_cfgs)
     res = {
         "schema": "oab-asr-phase1-judgement/1",
         "rehearsal": rehearsal, "stamp": STAMP if rehearsal else None,
-        "rule": {"sha256": rule_sha, "purpose": rule["purpose"], "frozen_by": rule["frozen_by"], "frozen_utc": rule["frozen_utc"],
-                 "judged_run": rule["judged_run"],
+        "rule": {"sha256": rule_sha, "recorded_in_d47": recorded, "purpose": rule["purpose"], "frozen_by": rule["frozen_by"],
+                 "frozen_utc": rule["frozen_utc"], "judged_run": rule["judged_run"],
                  "threshold_accuracy": rule["threshold_accuracy"], "alpha": rule["alpha"], "k": k,
+                 "confidence_floor": rule["confidence_floor"],
                  "confidence": f"{conf.numerator}/{conf.denominator}", "confidence_decimal": dec(conf),
+                 "confidence_rule": "max(1 - alpha/k, confidence_floor)",
                  "bootstrap": rule["bootstrap"], "guards": rule["guards"], "host": rule["host"],
+                 "criterion_2": rule["criterion_2"], "load": rule["load"],
                  "quantile": "nearest rank on the sorted resample accuracies: lower a(ceil((1-c)B)), upper a(ceil(cB)), 1-based"},
         "checked": {"corpus_sha256": cv["sha256"], "scoring_code_sha256": rule["scoring_code_sha256"],
                     "scoring_deps": rule["scoring_deps"], "judge_sha256": rule["judge_sha256"],
                     "references_sha256": cv["references_sha256"],
-                    "note": "every judged row's stamp, the scoring code and judge on disk, and the corpus file equal the rule's"},
+                    "note": "every judged row's stamp and reference, the scoring code and judge on disk, and the corpus "
+                            "file equal the rule's" + ("" if rehearsal else "; the rule file is the one D47 item (e) records")},
         "corpus": corpus_summary(cv, rule),
         "inputs": inputs or [],
+        "sweep_inputs": sweep_inputs or [],
         "ignored_rows": dict(sorted(ignored.items())),
         "rehearsal_waivers": sorted(waived),
         "configurations": out_cfgs,
@@ -661,10 +946,11 @@ def corpus_summary(cv, rule):
                                                     "level_assignment")}}
 
 
-def judge_config(c, threads, rows, cv, rule, T, conf):
+def judge_config(c, threads, rows, cv, rule, T, conf, sweep=None, tags=()):
     gated = c["gate_params"] is not None
     out = {"id": c["id"], "engine": c["engine"], "gate_params": c["gate_params"], "gated": gated,
-           "threads": threads, "threads_from": "rule" if c["threads"] != "supplied" else "--threads (supplied at judge time)"}
+           "threads": threads, "run_tags": list(tags), "sweep": sweep,
+           "threads_from": "rule" if c["threads"] != "sweep" else "the step 5 sweep (--sweep): " + sweep["rule"]}
     # every thread count in the files, for the record (only the judged one is judged)
     counts = {}
     for _w, r in rows:
@@ -672,9 +958,9 @@ def judge_config(c, threads, rows, cv, rule, T, conf):
         x["rows"] += 1
         x["errors"] += r["sub"] + r["del"] + r["ins"]
         x["ref_words"] += r["ref_words"]
-        if r.get("cpu_core_s_per_audio_s") is not None:
+        if _fin(r.get("cpu_core_s_per_audio_s")):
             x["cpu"].append(r["cpu_core_s_per_audio_s"])
-        if r.get("rtf") is not None:
+        if _fin(r.get("rtf")):
             x["rtf"].append(r["rtf"])
     out["thread_counts"] = [{"threads": t, "judged": t == threads, "rows": x["rows"], "errors": x["errors"],
                              "ref_words": x["ref_words"],
@@ -682,6 +968,12 @@ def judge_config(c, threads, rows, cv, rule, T, conf):
                              "cpu_core_s_per_audio_s_max": max(x["cpu"]) if x["cpu"] else None,
                              "rtf_max": max(x["rtf"]) if x["rtf"] else None}
                             for t, x in sorted(counts.items())]
+    if threads is None:
+        caps = rule["criterion_2"]
+        out.update(verdict="NOT JUDGED", bound_verdict=None, notes=[],
+                   reasons=[f"criterion 2: no thread count in the step 5 sweep is within {caps['cpu_core_s_per_audio_s_max']:g} "
+                            f"core-s per audio-s and RTF {caps['rtf_max']:g}, so it has no judged thread count"])
+        return out
     jr = sorted((r for _w, r in rows if r["threads"] == threads), key=lambda r: r["items"][0])
     if not jr:
         out.update(verdict="NOT RUN", bound_verdict=None, reasons=[f"no rows at {threads} threads in the judged files"],
@@ -747,6 +1039,7 @@ def judge_config(c, threads, rows, cv, rule, T, conf):
     if guard_fail:
         verdict = "FAIL"
     inv = [f"{why} ({n} of {len(jr)} rows)" for why, n in sorted(invalid.items())]
+    inv += [f"its thread count was chosen from sweep rows that cannot count: {x}" for x in (sweep or {}).get("host_problems", [])]
     if inv and verdict == "PASS":
         verdict = "UNDECIDED"
     out.update({
@@ -771,14 +1064,19 @@ def render(res):
         L += [f"**{STAMP}.** Run on data that is not the Phase 1 corpus, run or host; it exercises the judge and "
               f"decides nothing.", ""]
     L += [f"Criterion 4: **{res['criterion_4']}** (met if at least one declared configuration is PASS on every part).", "",
-          f"Rule sha256 `{rl['sha256']}` ({rl['purpose']}, frozen by {rl['frozen_by']}, {rl['frozen_utc']}). "
+          f"Rule sha256 `{rl['sha256']}` ({rl['purpose']}, frozen by {rl['frozen_by']}, {rl['frozen_utc']}"
+          f"{'; the one D47 item (e) records' if rl['recorded_in_d47'] == rl['sha256'] else '; not checked against D47'}). "
           f"Judged run: {rl['judged_run']}. "
           f"T = {pct(rl['threshold_accuracy'])} word accuracy (1 - WER, pooled). k = {rl['k']} declared, so each is "
-          f"judged at a one-sided {rl['confidence_decimal'] * 100:g}% bound ({rl['confidence']}): bootstrap over whole "
+          f"judged at a one-sided {rl['confidence_decimal'] * 100:g}% bound ({rl['confidence']} = "
+          f"{rl['confidence_rule']}, floor {rl['confidence_floor'] * 100:g}%): bootstrap over whole "
           f"sources, {rl['bootstrap']['resamples']} resamples, seed {rl['bootstrap']['seed']}; quantile: {rl['quantile']}. "
           f"Guards: each level >= T - {rl['guards']['level_floor_gap'] * 100:g} points; held reference words <= "
           f"{rl['guards']['held_lost_share_max'] * 100:g}% if gated. Host: CPU contains {rl['host']['cpu_model_contains']!r}"
-          f"{', no NVIDIA GPU' if rl['host']['no_nvidia_gpu'] else ''}.", "",
+          f"{', no NVIDIA GPU' if rl['host']['no_nvidia_gpu'] else ''}. Patron load: HELD against at least "
+          f"{rl['load']['audio']} audio and {rl['load']['captions']} caption clients, {rl['load']['margin_after_s']:g} s "
+          f"past each row. Criterion 2 (a 'sweep' thread count): <= {rl['criterion_2']['cpu_core_s_per_audio_s_max']:g} "
+          f"core-s per audio-s and RTF <= {rl['criterion_2']['rtf_max']:g}.", "",
           f"Checked equal to the rule: corpus `{ck['corpus_sha256']}`; judge `{ck['judge_sha256']}`; num2words "
           f"{ck['scoring_deps'].get('num2words')}; scoring code " +
           ", ".join(f"{k} `{v[:16]}`" for k, v in sorted(ck["scoring_code_sha256"].items())) +
@@ -792,6 +1090,9 @@ def render(res):
     for x in co["levels"]:
         L.append(f"| {x['label']} | {x['band']} | {x['items']} | {x['sources']} | {x['ref_words']} |")
     L += ["", "Inputs: " + "; ".join(f"{i['file']} `{i['sha256'][:16]}` ({i['rows']} rows)" for i in res["inputs"]) + "."]
+    if res["sweep_inputs"]:
+        L.append("Sweep (step 5): " + "; ".join(f"{i['file']} `{i['sha256'][:16]}` ({i['rows']} rows)"
+                                               for i in res["sweep_inputs"]) + ".")
     if res["ignored_rows"]:
         L.append("Not judged: " + "; ".join(f"{n} {k}" for k, n in res["ignored_rows"].items()) + ".")
     for w in res["rehearsal_waivers"]:
@@ -799,8 +1100,9 @@ def render(res):
     L += ["", "| configuration | engine | threads | rows | sources | errors / words | WER | accuracy | lower | upper | bound | "
               "held lost (cap) | verdict |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in res["configurations"]:
-        if c["verdict"] == "NOT RUN":
-            L.append(f"| {c['id']} | {c['engine']} | {c['threads']} | 0 | - | - | - | - | - | - | - | - | NOT RUN |")
+        if c["verdict"] in ("NOT RUN", "NOT JUDGED"):
+            L.append(f"| {c['id']} | {c['engine']} | {c['threads'] or '-'} | {c.get('rows', 0)} | - | - | - | - | - | - | - | - | "
+                     f"{c['verdict']} |")
             continue
         h = c["held"]
         hs = f"{pct(h['share'])} ({pct(h['cap'])})" if h["gate"] else "no gate"
@@ -809,8 +1111,13 @@ def render(res):
                  f"{hs} | **{c['verdict']}** |")
     for c in res["configurations"]:
         L += ["", f"### {c['id']}: {c['verdict']}", ""]
-        L.append(f"Engine {c['engine']}, {c['threads']} threads ({c['threads_from']})"
-                 + (f", gate {canon(c['gate_params'])}" if c["gated"] else ", no gate") + ".")
+        L.append(f"Engine {c['engine']}, {c['threads'] or 'no'} threads ({c['threads_from']})"
+                 + (f", gate {canon(c['gate_params'])}" if c["gated"] else ", no gate")
+                 + (f"; judged rows from run {', '.join(c['run_tags'])}" if c["run_tags"] else "") + ".")
+        if c["sweep"]:
+            L.append(f"Step 5 sweep (run {', '.join(c['sweep']['run_tags'])}), audio-weighted: " + "; ".join(
+                f"{t['threads']} threads: {t['rows']} rows, core-s/audio-s {t['cpu_core_s_per_audio_s']}, RTF {t['rtf']}"
+                f"{' (meets criterion 2)' if t['meets_criterion_2'] else ''}" for t in c["sweep"]["counts"]) + ".")
         if c.get("levels"):
             L += ["", "| music level | sources | errors / words | accuracy | floor | ok |", "|---|---|---|---|---|---|"]
             for x in c["levels"]:
@@ -837,16 +1144,25 @@ def inside(path, root):
     return path == root or path.startswith(root + os.sep)
 
 
-def parse_threads(vals):
-    out = {}
-    for v in vals:
-        cid, _, n = v.partition("=")
-        if not cid or not n.isdigit() or int(n) < 1:
-            raise Refuse(f"--threads {v!r}: expected ID=N")
-        if cid in out:
-            raise Refuse(f"--threads {cid} given twice")
-        out[cid] = int(n)
-    return out
+def read_rows(paths):
+    """([(where, row)], [{file, sha256, rows}]) from results files, in order."""
+    rows, inputs = [], []
+    for path in paths:
+        n = 0
+        with open(path, "rb") as f:
+            b = f.read()
+        for i, line in enumerate(b.decode().splitlines(), 1):
+            if line.strip():
+                try:
+                    r = json.loads(line)
+                except ValueError as e:
+                    raise Refuse(f"{path}:{i}: not JSON ({e})")
+                if not isinstance(r, dict):
+                    raise Refuse(f"{path}:{i}: not a result row")
+                rows.append((f"{os.path.basename(path)}:{i}", r))
+                n += 1
+        inputs.append({"file": os.path.basename(path), "sha256": hashlib.sha256(b).hexdigest(), "rows": n})
+    return rows, inputs
 
 
 def cmd_judge(a):
@@ -863,22 +1179,16 @@ def cmd_judge(a):
         raise Refuse(f"rule file {a.rule}: not JSON ({e})")
     rule_sha = hashlib.sha256(rb).hexdigest()
     cv = read_corpus(a.corpus, a.source_field, a.level_field)
-    rows, inputs = [], []
-    for path in a.jsonl:
-        n = 0
-        with open(path, "rb") as f:
-            b = f.read()
-        for i, line in enumerate(b.decode().splitlines(), 1):
-            if line.strip():
-                rows.append((f"{os.path.basename(path)}:{i}", json.loads(line)))
-                n += 1
-        inputs.append({"file": os.path.basename(path), "sha256": hashlib.sha256(b).hexdigest(), "rows": n})
-    if len({i["file"] for i in inputs}) != len(inputs):
+    rows, inputs = read_rows(a.jsonl)
+    sweep, sweep_inputs = read_rows(a.sweep)
+    if len({i["file"] for i in inputs}) != len(inputs) or len({i["file"] for i in sweep_inputs}) != len(sweep_inputs):
         raise Refuse("two results files share a name; the report names files by their base name")
-    res = evaluate(rule, rule_sha, cv, rows, parse_threads(a.threads), a.rehearsal, inputs=inputs)
+    recorded = None if a.rehearsal else recorded_rule_sha(a.decisions)
+    res = evaluate(rule, rule_sha, cv, rows, sweep, a.rehearsal, inputs=inputs, recorded=recorded, sweep_inputs=sweep_inputs)
     os.makedirs(out_dir, exist_ok=True)
-    tag = hashlib.sha256((rule_sha + "".join(i["sha256"] for i in inputs) +
-                          canon(sorted(parse_threads(a.threads).items()))).encode()).hexdigest()[:12]
+    # named by everything the judgement read: the rule, the corpus references, the judged and the sweep rows
+    tag = hashlib.sha256(canon([rule_sha, cv["sha256"], cv["references_sha256"], [i["sha256"] for i in inputs],
+                                [i["sha256"] for i in sweep_inputs]]).encode()).hexdigest()[:12]
     stem = os.path.join(out_dir, f"{'REHEARSAL-' if a.rehearsal else ''}judge-{tag}")
     md = "\n".join(render(res)) + "\n"
     with open(stem + ".json", "w") as f:
@@ -905,13 +1215,16 @@ def cmd_template(a):
         if eng not in run.ENGINES:
             raise Refuse(f"--config {spec}: unknown engine {eng!r}")
         ns = types.SimpleNamespace(gate_opts=None, punct_mode=None, punct_opts=None)
-        cfgs.append({"id": cid, "engine": eng, "threads": int(th) if th else "supplied",
+        if th and not (th.isdigit() and int(th) >= 1):
+            raise Refuse(f"--config {spec}: THREADS must be a thread count")
+        cfgs.append({"id": cid, "engine": eng, "threads": int(th) if th else "sweep",
                      "gate_params": json.loads(json.dumps(run.gate_config(eng, ns)[1])),
                      "punct_params": json.loads(json.dumps(run.punct_config(eng, ns)[1])),
-                     "endpoint_rules_s": [2.4, 1.2, 20.0] if run.ENGINES[eng]["type"] == "sherpa" else None})
+                     # run.py's --rule1/2/3 defaults, as every row of a run without them records
+                     "endpoint_rules_s": list(run.ENDPOINT_RULES_S) if run.ENGINES[eng]["type"] == "sherpa" else None})
     if not cfgs:
         cfgs = [{"id": f"{FILL}: short name", "engine": f"{FILL}: run.py engine preset (--config writes this entry)",
-                 "threads": "supplied", "gate_params": None, "punct_params": None, "endpoint_rules_s": None}]
+                 "threads": "sweep", "gate_params": None, "punct_params": None, "endpoint_rules_s": None}]
     per_src = {}
     for v in speech:
         if isinstance(v["source"], str):
@@ -922,10 +1235,12 @@ def cmd_template(a):
         "frozen_by": a.frozen_by or f"{FILL}: the person who froze this rule",
         "frozen_utc": now if a.frozen_by else f"{FILL}: when it was frozen (UTC)",
         "decision": "D47 item (e), set by the owner 2026-12-14; docs/research/asr-accuracy-threshold.md",
-        "mode": "clips", "threshold_accuracy": 0.95, "alpha": 0.05,
+        "mode": "clips", "threshold_accuracy": 0.95, "alpha": 0.05, "confidence_floor": 0.99,
         "metric": "1 - WER as harness/metrics.py scores it, pooled: sum(sub + del + ins) / sum(ref_words) over speech items",
         "configurations": cfgs,
-        "threads_rule": "threads 'supplied' = the lowest count meeting criterion 2 in the step 5 sweep, given as --threads ID=N",
+        "threads_rule": ("threads 'sweep' = the lowest count meeting criterion 2 in the step 5 sweep, computed by the "
+                         "judge from the sweep's rows (--sweep) with criterion_2's caps"),
+        "criterion_2": dict(D47_RULE["criterion_2"]),
         "judged_run": ("step 6 (README.md): the step 5 clips repeated under the step 6 patron load, run once per "
                        "configuration; a failed run is repeated in full and every attempt is judged and reported"),
         "bootstrap": {"unit": "source", "resamples": 10000, "seed": f"{FILL}: an integer"},
@@ -935,13 +1250,16 @@ def cmd_template(a):
                                    [{"label": f"{FILL}: level {n}", "band": f"{FILL}: the band, in words"} for n in (1, 2, 3)],
                    "level_assignment": f"{FILL}: how a person assigns a level to each scene, before scoring"},
         "guards": {"level_floor_gap": 0.05, "held_lost_share_max": 0.01},
+        "load": dict(D47_RULE["load"]),
         "host": {"cpu_model_contains": "N100", "no_nvidia_gpu": True},
         "scoring_code_sha256": rescore.scoring_code_sha256(), "scoring_deps": rescore.scoring_deps(),
         "judge_sha256": sha256_file(os.path.abspath(__file__)),
     }
     if a.rehearsal:
         # nothing in a rehearsal rule is a decision: fill it from the corpus so it runs as is
-        rule.update(frozen_by=a.frozen_by or "rehearsal (not frozen; not a Phase 1 rule)", frozen_utc=now)
+        rule.update(frozen_by=a.frozen_by or "rehearsal (not frozen; not a Phase 1 rule)", frozen_utc=now,
+                    judged_run="rehearsal: the rows given on the command line; not a declared Phase 1 run",
+                    decision="none: a rehearsal of harness/judge.py, not D47 item (e)'s rule")
         rule["bootstrap"]["seed"] = 20261214
         rule["corpus"].update(min_sources=len(per_src), max_ref_words_per_source=max(per_src.values()) if per_src else 1,
                               min_sources_per_level=min((len({v["source"] for v in speech if v["music_level"] == x})
@@ -953,7 +1271,8 @@ def cmd_template(a):
     with open(a.out, "w") as f:
         f.write(json.dumps(rule, indent=1) + "\n")
     print(f"wrote {a.out}" + ("" if a.rehearsal else f": fill every {FILL!r}, then freeze it: "
-                              f"harness/judge.py sha256 {a.out}, and record that sha256 in D47 item (e)"), file=sys.stderr)
+                              f"harness/judge.py sha256 {a.out}, and record it in D47 item (e) as \"{MARK} `<sha256>`\""),
+          file=sys.stderr)
 
 
 def main(argv=None):
@@ -962,7 +1281,8 @@ def main(argv=None):
     t = sub.add_parser("template", help="write a rule file to fill in and freeze (refuses to overwrite one)")
     t.add_argument("--corpus", required=True)
     t.add_argument("--out", required=True)
-    t.add_argument("--config", action="append", default=[], help="ID=ENGINE[:THREADS], repeatable; THREADS omitted = supplied")
+    t.add_argument("--config", action="append", default=[],
+                   help="ID=ENGINE[:THREADS], repeatable; THREADS omitted = sweep (the judge computes it from step 5)")
     t.add_argument("--frozen-by", default="")
     t.add_argument("--rehearsal", action="store_true", help="a rehearsal rule, filled from the corpus (never a Phase 1 rule)")
     t.add_argument("--source-field", default="source", help="rehearsal: the item field that names its source")
@@ -972,7 +1292,11 @@ def main(argv=None):
     j = sub.add_parser("judge", help="judge re-scored rows against a frozen rule")
     j.add_argument("--rule", required=True)
     j.add_argument("--corpus", required=True)
-    j.add_argument("--threads", action="append", default=[], help="ID=N for a configuration whose threads are 'supplied'")
+    j.add_argument("--sweep", action="append", default=[],
+                   help="step 5's results (the idle thread sweep), repeatable: a 'sweep' configuration is judged at the "
+                        "lowest thread count meeting criterion 2 in them")
+    j.add_argument("--decisions", default=os.path.join(REPO, "DECISIONS.md"),
+                   help="the file whose D47 item (e) records the rule's sha256 (default: the repository's DECISIONS.md)")
     j.add_argument("--out-dir", default="", help="default results/judge/ (results/judge-rehearsal/ with --rehearsal)")
     j.add_argument("--rehearsal", action="store_true",
                    help=f"run the same computation on non-Phase-1 data; every line says {STAMP!r}; never 'met'")
@@ -984,7 +1308,8 @@ def main(argv=None):
         if a.cmd == "template":
             cmd_template(a)
         elif a.cmd == "sha256":
-            print(f"{sha256_file(a.rule)}  {os.path.basename(a.rule)}")
+            print(f"{sha256_file(a.rule)}  {os.path.basename(a.rule)}  (record in D47 item (e) as: {MARK} "
+                  f"`{sha256_file(a.rule)}`)")
         else:
             cmd_judge(a)
     except Refuse as e:

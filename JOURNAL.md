@@ -2182,3 +2182,62 @@ E rules 3, 6, 7, 10–12). The thread count for a configuration declared as
 "supplied" is taken from the command line. The judge lists every thread
 count it was given but does not check criterion 2 itself. Continuous mode
 still cannot be judged.
+
+## Closing the judge's loopholes (D47 (e), review of `judge.py`)
+
+Reviewers tried to get a PASS out of `harness/judge.py` that the rule does
+not give, and to make it misreport. Each finding was reproduced before it was
+fixed, and each fix has a regression check in `harness/test_judge.py`.
+
+### What was found and changed
+
+- **A thread count chosen after the results.** A "supplied" count was typed
+  in at judge time, so the count that passed could be picked, or a failing
+  one hidden as "NOT RUN". The judge now works the count out from step 5's
+  rows (`--sweep`): the lowest whose audio-weighted CPU and RTF are within
+  criterion 2's caps, as `summarize.py` averages them. None within them is
+  "NOT JUDGED". Rows only at another count are refused.
+- **Two attempts mixed.** Taking each item's better row from two complete
+  attempts gave a PASS neither earned. Rows of one configuration must now
+  come from one `run.py` invocation, read from the run tag every `run_id`
+  starts with.
+- **A rule edited after the results.** Dropping four declared
+  configurations took k from 5 to 1 and turned NOT MET into MET; only the
+  printed hash changed. The rule file's sha256 must now be the one D47 (e)
+  records in `DECISIONS.md`, and rows run before its `frozen_utc` are
+  refused.
+- **Load held against one client.** HELD is decided against what
+  `rescore.py` was told on its command line. A row now counts only if its
+  check asked for and required step 6's 100 and 100, with 60 s shown past
+  its end.
+- **A corrected reference with the same word count.** Rows scored against
+  the old one were still judged. `rescore.py` now stamps each reference
+  file's sha256, and the judge refuses a row whose hash is not the corpus's.
+- **Smaller ones.** A Phase 1 rule could allow an NVIDIA GPU. Ill-typed held
+  counts or thread counts crashed the judge, or a negative held count
+  lowered the share. A corpus with no `music_levels` list took any level.
+  The endpoint rules were a copy of `run.py`'s defaults, so a change there
+  hid a configuration as "NOT RUN". A rehearsal said its rows ran under
+  patron load. A README citation pointed at the wrong lines.
+- **The confidence level.** D47 (e) says "1 − 0.05/k (… 99% for up to 5)"
+  and the decision line says "a 99% one-sided bound". At k = 2 that is
+  either 97.5% or 99%, and some results pass at one and not the other. The
+  judge now uses max(1 − 0.05/k, 99%) and refuses a looser floor. The owner
+  had chosen "99% instead of 95%"; the ambiguity was in how D47 recorded it,
+  and D47 now says 99%.
+
+### What it showed [M, dev host, unverified machine refs]
+
+The gate rehearsal was re-run on the post stage's inputs, re-scored by the
+new `rescore.py`. It gave the same 85 errors in 1,240 words, 93.15%, for both
+configurations. Now k = 2 is judged at 99%, and the bounds are unchanged at
+86.73% to 98.32%, because three sources allow only a few distinct resamples.
+Both are UNDECIDED, and every row still cannot count four ways. The judge's
+own checks pass (154), and so do the gate, load and punctuation checks and
+`make check`.
+
+### What it is not
+
+The judge still cannot see an attempt it was not given, whether of step 6
+or of the sweep. It does not measure lag drift, which criterion 2 also asks
+for, when it chooses a thread count. No N100 row was judged.

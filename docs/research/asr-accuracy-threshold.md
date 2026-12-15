@@ -21,7 +21,7 @@ written down.
 
 **Decision line for D47 (e).** Part 1 is the owner's (fill in, date and sign).
 Part 2 is engineering detail, frozen and recorded before step 5, the thread
-sweep (`spikes/asr/README.md:636-641`).
+sweep (`spikes/asr/README.md`, "Running Phase 1 on the N100", step 4).
 
 > **Part 1.** Set by ______ on ______, before any Phase 1 run.
 > **T = ____ % word accuracy (WER ≤ ____ %)**: 1 − WER as the harness scores
@@ -274,16 +274,24 @@ pass/fail script, and hash stamping. It is pure Python, about a day of work
 [E, design research]. **Built 2026-12-14** (`spikes/asr/README.md` steps 3, 4
 and 8): corpus items carry `source` and `music_level`, and `run.py` copies
 them and the corpus file's sha256 into each row; `rescore.py` stamps the full
-sha256 of the scoring code it ran (rule 4); `harness/judge.py` writes the
-rule file (`oab-asr-phase1-rule/1`) whose sha256 goes into D47 (rules 1, 2
-and 5), refuses rows scored by other code, continuous rows, incomplete runs
-and duplicate attempts, turns a PASS into UNDECIDED for rows that cannot
-count (rule 9), keeps held words in N, and computes the bound, guards and
-verdict. Not mechanised: rules 3, 6, 7 and 10 (people and procedure), which
-configurations are declared (rules 11 and 12), and whether every
-attempt was reported (rule 8): the judge refuses duplicates among the files
-it is given but cannot see a file it was not given. It was rehearsed only on
-dev-host rows [M, dev host].
+sha256 of the scoring code it ran (rule 4) and of each reference file it
+scored against; `harness/judge.py` writes the rule file
+(`oab-asr-phase1-rule/1`) whose sha256 goes into D47 (rules 1, 2 and 5) and
+refuses any other rule file and any row run before it was frozen, refuses
+rows scored by other code or against another version of a reference (rule
+10's re-scoring), continuous rows, incomplete runs, duplicate attempts and
+rows of two attempts mixed (rule 8), works out a "sweep" configuration's
+thread count from the step 5 rows as the lowest meeting criterion 2 (Part
+2), turns a PASS into UNDECIDED for rows that cannot count (rule 9, with
+the patron load held to step 6's 100 and 100 whatever `rescore.py` was
+told), keeps held words in N, and computes the bound, guards and verdict.
+It reads "99% for up to 5" (rule 12, D47 (e)) as a floor: each bound is at
+max(1 − 0.05/k, 99%), the stricter of the two readings, which the owner has
+not yet confirmed. Not mechanised: rules 3, 6, 7 and 10 (people and
+procedure), which configurations are declared (rules 11 and 12), and whether
+every attempt was reported (rule 8): the judge refuses duplicate and mixed
+attempts among the files it is given but cannot see a file it was not given.
+It was rehearsed only on dev-host rows [M, dev host].
 
 Continuous mode cannot be judged by this rule today
 [R]: a long run is one row with the first item's category

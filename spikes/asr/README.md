@@ -507,9 +507,10 @@ A corpus is a JSON file (`oab-asr-corpus/1`). Each item has:
   `music_level`, the level a person assigned to the scene before any scoring,
   one of the labels in the corpus's top-level `music_levels` list and in the
   frozen rule file (step 4). `run.py` refuses a level the corpus does not
-  declare, and copies both fields into each row with the corpus file's sha256
-  (`corpus_sha256`). Older corpora without them still load; their rows carry
-  null.
+  declare, and any `music_level` in a corpus with no `music_levels` list
+  (`judge.py` refuses a Phase 1 corpus without the list). It copies both
+  fields into each row with the corpus file's sha256 (`corpus_sha256`).
+  Older corpora without them still load; their rows carry null.
 
 `lyrics` is for songs with lyrics. Every word shown on a `nonspeech` or
 `lyrics` item is counted, but `summarize.py` keeps lyrics out of criterion 5's
@@ -625,7 +626,7 @@ What the harness measures toward each criterion:
 | 1 | Word lag and display-stable lag to engine output, p50/p90/p95/max; punctuation/casing presence. The budget mark is on display-stable lag, for configurations with punctuation and casing only. | The core → WebSocket → phone → render hop: the harness stops at the engine's stdout, and the product path to a phone is not built until Phase 2. Phase 1 must report this hop separately (estimated) or measure it end to end once it exists. Lag of words the engine got wrong. |
 | 2 | core-s / audio-s (ready to process exit, speech items) and RTF, per thread count; `BACKLOG_AT_EOF`; long-run windows with lag, display-stable lag and RSS drift. | A spin-free figure: core-seconds include idle worker threads spinning. A C child's cost (this child is Python). |
 | 3 | With `--appliance-log`: the appliance's own `FramesDropped` and encoder stops during each run. With `--media-load` (no appliance): whether two stand-in opusenc pipelines kept real time, and `would_drop_blocks`, an emulation of the appliance's drop rule. | Glass-to-ear HI latency (D10 is glass-to-ear; that needs the loopback rig, B3 hardware and the appliance's latency harness). A stand-in pipeline cannot drop a frame itself. |
-| 4 | Normalised WER per item, pooled; `harness/judge.py` computes the owner's rule from the re-scored rows (step 8): pooled accuracy, the source-clustered one-sided bounds at 1 − 0.05/k, PASS / FAIL / UNDECIDED per declared configuration, each music level against its floor, the held words against the cap, and the verdict. | The licensed corpus. A judgement of continuous rows (refused). Proof that every attempt was reported: the judge refuses duplicate attempts in its inputs but cannot see a file it was not given. |
+| 4 | Normalised WER per item, pooled; `harness/judge.py` computes the owner's rule from the re-scored rows (step 8): pooled accuracy, the source-clustered one-sided bounds at max(1 − 0.05/k, 99%), PASS / FAIL / UNDECIDED per declared configuration at the thread count step 5 chose, each music level against its floor, the held words against the cap, and the verdict. | The licensed corpus. A judgement of continuous rows (refused). Proof that every attempt was reported: the judge refuses duplicate and mixed attempts in its inputs but cannot see a file it was not given. |
 | 5 | Words shown per 10 minutes on non-speech, excluding lyrics; lyrics in their own column; every category in its own table, beside the engine's own words before the gate and the words the gate held. With a `+gate-*` preset the gate runs inside the engine child (README "Music gate"), so its CPU and delay land in criteria 1 and 2, and speech rows report the reference words it held per music level. | Which gate, if any, Phase 1 uses. On the dev host (2026-12-13, BASELINE.md "Music gate") the rule gave outcome (b): the ungated transducer already met criterion 5 on corpus-gate, 1 word in 645 s, so the gate's benefit is unmeasured; a gate would use `+gate-vad`, whose preset is now the measured SV=0.5, PRE=0.6, POST=0.3, D=1.6 (POST and D chosen post hoc; at D=1.6 it held that one word, the word D=1.6 was chosen for, and showed 0). Keeping one is the owner's call. Film score at film levels, effects under dialogue and a real HI feed: none of them is in corpus-gate. |
 | 6 | The licence of each engine, recorded in every row. | The legal review (B9). |
 
@@ -657,19 +658,34 @@ What the harness measures toward each criterion:
    $PY -I harness/judge.py template --corpus /path/outside/repo/phase1.json --out /path/outside/repo/phase1-rule.json \
      --config primary=zipformer-en-int8+punct-phase1 --config fast=zipformer-en-int8+punct-phase1-fast ...
    # fill in every "FILL IN" (seed, word cap, bands, how a level is assigned, who froze it and when)
-   $PY -I harness/judge.py sha256 /path/outside/repo/phase1-rule.json   # record this sha256 in D47 item (e)
+   $PY -I harness/judge.py sha256 /path/outside/repo/phase1-rule.json
    ```
+   and record it in D47 item (e) of `DECISIONS.md` as
+   ``judged rule sha256 `<64 hex>` `` (exactly one such mark; write a
+   superseded rule's sha256 there in other words). Outside `--rehearsal` the
+   judge refuses a rule file whose sha256 is not that one, and rows (step 5's
+   or step 6's) that ran before the rule's `frozen_utc`.
    `template` takes the hashes of the scoring code (`rescore.SCORING_CODE`,
    `metrics.py` among them), the num2words version, `judge.py`'s own hash and
-   the corpus file's hash from disk, and each `--config` preset's gate,
-   punctuation and endpoint parameters from `run.py`; a configuration without
-   `:THREADS` is `supplied`, given to the judge as `--threads ID=N` (the
-   lowest count meeting criterion 2 in step 5). Every configuration declared
+   the corpus file's hash from disk, and each `--config` preset's gate and
+   punctuation parameters from `run.py` and its endpoint rules from
+   `run.ENDPOINT_RULES_S` (`--rule1/2/3`'s defaults; rows run with others are
+   listed as an undeclared configuration, naming the parameter). A
+   configuration without `:THREADS` is `sweep`: the judge computes its thread
+   count from step 5's rows (`--sweep`), the lowest count whose
+   audio-weighted core-s per audio-s and RTF (as `summarize.py`) are within
+   criterion 2's caps, 2.0 and 0.5; none within them is "NOT JUDGED". Nobody
+   types the count in after seeing results. Every configuration declared
    here is judged, and k is their number; one that never runs is "NOT RUN",
-   not PASS, and still counts. The judge refuses a rule that loosens D47 (T
-   below 95%, alpha above 0.05, fewer than 10,000 resamples, 40 sources, 12
-   per level, three levels, a floor gap over 5 points, a held cap over 1%, a
-   host other than the N100). After freezing, changing any scoring module,
+   not PASS, and still counts. Each is judged at a one-sided bound of
+   max(1 − 0.05/k, 99%): the owner chose 99% (D47 (e)), and 1 − 0.05/k is
+   stricter once more than five are declared. The judge
+   refuses a rule that loosens D47 (T below 95%, alpha above 0.05, a
+   confidence floor below 99%, fewer than 10,000 resamples, 40 sources, 12
+   per level, three levels, a floor gap over 5 points, a held cap over 1%,
+   criterion 2's caps raised, less than step 6's patron load of 100 audio and
+   100 caption clients with 60 s past each row, a host other than the N100
+   or one with an NVIDIA GPU). After freezing, changing any scoring module,
    num2words, `judge.py` or the corpus file makes the judge refuse, so a fix
    means a new rule and a new sha256 in D47, with the reason.
 5. **Thread sweep, idle:**
@@ -845,17 +861,23 @@ What the harness measures toward each criterion:
    $PY -I harness/rescore.py --corpus /path/outside/repo/phase1.json --load-report results/step6-load.json \
      --load-clock-skew-s 0.1 --out results/rescored-judged.jsonl results/results-<step 6 time>.jsonl
    $PY -I harness/judge.py judge --rule /path/outside/repo/phase1-rule.json --corpus /path/outside/repo/phase1.json \
-     --threads primary=N ... results/rescored-judged.jsonl
+     --sweep results/results-<step 5 time>.jsonl results/rescored-judged.jsonl
    ```
    It prints the judgement and writes it, as JSON and markdown named by a
-   hash of its inputs, to `results/judge/`. It refuses (exit 2,
-   "REFUSING") inputs that are not the frozen, complete, declared run: hashes
-   that differ from the rule's, a corpus that fails it, a row not re-scored
-   by the frozen code, a continuous row, a missing item, or an item twice for
-   one configuration and thread count (a repeated run is judged on its own,
-   and both judgements are reported). Rows that cannot count (another host,
-   an unverified reference, load not HELD, an invalidating flag; the full
-   list is in `judge.py`) turn a PASS into UNDECIDED. Criterion 4 is met only
+   hash of its inputs (the rule, the references, the judged and sweep rows),
+   to `results/judge/`. It refuses (exit 2, "REFUSING") inputs that are not
+   the frozen, complete, declared run: a rule file other than the one D47
+   records, hashes that differ from the rule's, a corpus that fails it, a
+   row not re-scored by the frozen code or against another version of its
+   reference file, a row run before the rule was frozen, a continuous row, a
+   missing item, an item twice for one configuration and thread count, rows
+   of one configuration from two `run.py` invocations (attempts are never
+   mixed: a repeated run is judged on its own, and both judgements are
+   reported), rows only at a thread count other than the judged one, or a
+   sweep that is not one complete idle run. Rows that cannot count (another
+   host or an NVIDIA GPU, an unverified reference, load not HELD or HELD
+   against less than step 6's load, an invalidating flag; the full list is
+   in `judge.py`) turn a PASS into UNDECIDED. Criterion 4 is met only
    if a declared configuration is PASS on every part. Do not judge the step 7
    long run (one row per configuration; refused) or `rescored.jsonl` with
    both the idle and the loaded clips in it (the same items twice; refused).

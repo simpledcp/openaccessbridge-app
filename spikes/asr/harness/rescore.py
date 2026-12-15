@@ -38,7 +38,10 @@ rule 4): every row this run re-scores or re-derives gets the full sha256 of
 the scoring code it ran (scoring_code_sha256: SCORING_CODE, each module whose
 code can change a figure harness/judge.py reads), the version of the one
 library the normalisation calls (scoring_deps: num2words), and the sha256 of
-the --corpus file it scored against (rescore_corpus_sha256). A row copied
+the --corpus file it scored against (rescore_corpus_sha256), and, on a speech
+row, the sha256 of each reference file it scored against (reference_sha256:
+item id -> sha256), so a reference corrected afterwards shows even when its
+word count is unchanged (Appendix E rule 10). A row copied
 without re-scoring (NOT_RESCORED, or a non-speech row with no transcript)
 has any earlier stamp removed, so no stamp ever names code that did not
 compute the row.
@@ -61,7 +64,7 @@ import run  # noqa: E402
 # rescoring itself, and the load verdict (load_report).
 SCORING_CODE = ("harness/metrics.py", "harness/rescore.py", "harness/run.py", "harness/load_report.py",
                 "tools/refs.py", "engines/event_gate.py")
-STAMP_FIELDS = ("scoring_code_sha256", "scoring_deps", "rescore_corpus_sha256")
+STAMP_FIELDS = ("scoring_code_sha256", "scoring_deps", "rescore_corpus_sha256", "reference_sha256")
 
 
 def scoring_code_sha256():
@@ -111,11 +114,13 @@ def main():
     out = open(a.out, "w")
     n = 0
 
-    def emit(r, att, scored):
+    def emit(r, att, scored, ref_sha=None):
         for k in STAMP_FIELDS:
             r.pop(k, None)
         if scored:
             r.update(stamp)
+            if ref_sha is not None:
+                r["reference_sha256"] = ref_sha
         v, how = att
         if how == "missing":
             load_report.apply(r, load_report.missing(r))
@@ -169,6 +174,7 @@ def main():
                     oracle = json.load(open(op))
                     break
             its = [items[i] for i in r["items"]]
+            ref_sha = {it["id"]: run.sha256(it["ref_path"]) for it in its}  # the files load_ref reads below
             loops = r.get("loops", 1)
             words, ends, refs, off, rtoks, rspans = [], [], [], 0.0, [], []
             for _ in range(loops):
@@ -223,7 +229,7 @@ def main():
                 "text_updates": sc["updates"], "has_punct": sc["has_punct"], "has_mixed_case": sc["has_mixed_case"],
                 "rescored_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             })
-            emit(r, att, True)
+            emit(r, att, True, ref_sha)
             n += 1
     out.close()
     print(f"rescored {n} speech rows -> {a.out}", file=sys.stderr)

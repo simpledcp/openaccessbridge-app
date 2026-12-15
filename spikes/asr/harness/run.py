@@ -56,6 +56,9 @@ import refs as refs_tool  # noqa: E402
 
 CACHE = os.environ.get("ASR_SPIKE_CACHE", os.path.expanduser("~/.cache/oab-asr-spike"))
 BLOCK_MS = 10
+# sherpa endpoint rules 1-3 (s), the --rule1/2/3 defaults; harness/judge.py's template
+# writes these into a declared configuration, so a change here shows as a mismatch there
+ENDPOINT_RULES_S = (2.4, 1.2, 20.0)
 BLOCK_BYTES = 16000 * BLOCK_MS // 1000 * 2
 
 ZIP = "sherpa-onnx-streaming-zipformer-en-2023-06-26"
@@ -318,6 +321,9 @@ def load_corpus(path, ids):
         for k in ("source", "music_level"):
             if it.get(k) is not None and (not isinstance(it[k], str) or not it[k]):
                 sys.exit(f"run.py: item {it.get('id')}: {k} must be a non-empty string when present")
+        if levels is None and it.get("music_level") is not None:
+            sys.exit(f"run.py: item {it.get('id')}: music_level {it['music_level']!r}, but the corpus has no "
+                     f"music_levels list to declare it in (README.md \"Corpus\")")
         if levels is not None and it.get("music_level") is not None and it["music_level"] not in levels:
             sys.exit(f"run.py: item {it.get('id')}: music_level {it['music_level']!r} is not one of the corpus's "
                      f"music_levels {levels}")
@@ -1232,9 +1238,9 @@ def main():
     ap.add_argument("--raw-ts", action="store_true",
                     help="sherpa child: add per-word token-timestamp spans to the raw lines (ungated control for "
                          "tools/gate_replay.py; changes no other line); gated presets always have them")
-    ap.add_argument("--rule1", type=float, default=2.4)
-    ap.add_argument("--rule2", type=float, default=1.2)
-    ap.add_argument("--rule3", type=float, default=20.0)
+    ap.add_argument("--rule1", type=float, default=ENDPOINT_RULES_S[0])
+    ap.add_argument("--rule2", type=float, default=ENDPOINT_RULES_S[1])
+    ap.add_argument("--rule3", type=float, default=ENDPOINT_RULES_S[2])
     ap.add_argument("--allow-unverified-refs", action="store_true",
                     help="score against references not marked human_verified (every result is flagged)")
     ap.add_argument("--contended-cores", type=float, default=0.5,
