@@ -26,8 +26,8 @@ func measureUntil(t *testing.T, m *manager, req calibration.Request) calibration
 	return rep
 }
 
-// THE REFUSAL THIS BUILD MUST NOT LOSE. There is no ALSA capture source in this
-// image (BLOCKERS B3/B4). A calibration run whose entire output is a verdict a
+// THE REFUSAL THIS BUILD MUST NOT LOSE. newManager's host cannot open audio
+// inputs. A calibration run whose entire output is a verdict a
 // booth tech reads as "this is how the booth's input measured" must therefore
 // refuse a real device outright, rather than measuring a tone and captioning the
 // result with that device's name.
@@ -51,7 +51,7 @@ func TestCalibrateRefusesToMeasureARealInputDevice(t *testing.T) {
 		t.Fatal("a refused run must never be able to qualify a device")
 	}
 	// Guardrail #7: the failure has to be loud and say what is actually wrong.
-	if !strings.Contains(rep.Error, "B3/B4") || !strings.Contains(rep.Error, "Focusrite") {
+	if !strings.Contains(rep.Error, "cannot be opened") || !strings.Contains(rep.Error, "Focusrite") {
 		t.Errorf("refusal = %q; it must name the device and the reason", rep.Error)
 	}
 }
@@ -240,15 +240,16 @@ func TestStopReleasesTheInput(t *testing.T) {
 }
 
 // §6.4 step 1's picker has to be honest twice over: about what is attached, and
-// about the fact that nothing attached can be measured on this build.
+// about the fact that nothing attached can be measured on a host that cannot
+// open inputs.
 func TestDeviceListSaysPlainlyThatNothingCanBeMeasuredHere(t *testing.T) {
 	m := newManager(t, true)
 	list := m.deviceList()
 
 	if list.HardwareCapture {
-		t.Fatal("this build has no ALSA capture source; the picker must not claim otherwise (B3/B4)")
+		t.Fatal("this host cannot open inputs; the picker must not claim otherwise")
 	}
-	if !strings.Contains(list.HardwareDetail, "B3/B4") {
+	if !strings.Contains(list.HardwareDetail, "cannot be opened") {
 		t.Errorf("hardware detail = %q; it must name why nothing can be measured", list.HardwareDetail)
 	}
 	if list.SyntheticDeviceID != syntheticStandInID {

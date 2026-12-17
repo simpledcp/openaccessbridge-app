@@ -99,7 +99,8 @@ func recommend(s Session, r Result) []Recommendation {
 			// and only then change the hardware.
 			add(Recommendation{
 				Code: "clipping", Severity: SeverityBlocking,
-				Action: "Lower the output level at the cinema processor; if it cannot go lower, fit the inline " +
+				Action: "Lower the input level next to the meter. Lower the output level at the cinema processor if this " +
+					"input has no level to set, or still clips near its lowest; if that cannot go lower, fit the inline " +
 					"attenuator pad between the source and this input.",
 				Why: fmt.Sprintf("%s is clipping at %.1f dBFS — clipped audio cannot be recovered downstream", label, st.LevelDBFS),
 			})
@@ -110,15 +111,16 @@ func recommend(s Session, r Result) []Recommendation {
 				add(Recommendation{
 					Code: "low_level_mic_jack", Severity: SeverityImportant,
 					Action: "Move to a USB audio interface with a real line input (tier 2), or fit an attenuator " +
-						"pad and use the line output.",
+						"pad and use the line output. If this jack is a real line input, raise the input level next to the meter.",
 					Why: fmt.Sprintf("%s reads %.1f dBFS on a built-in mic-level jack; a line-level feed will "+
 						"distort on it and a mic-level feed leaves no headroom", label, st.LevelDBFS),
 				})
 			} else {
 				add(Recommendation{
 					Code: "low_level", Severity: SeverityImportant,
-					Action: "Raise the output level at the cinema processor, or remove an attenuator pad if one is fitted.",
-					Why:    fmt.Sprintf("%s reads %.1f dBFS — low but usable; more level means more margin over the noise floor", label, st.LevelDBFS),
+					Action: "Raise the output level at the cinema processor, or remove an attenuator pad if one is fitted. " +
+						"If neither is possible, raise the input level next to the meter.",
+					Why: fmt.Sprintf("%s reads %.1f dBFS — low but usable; more level means more margin over the noise floor", label, st.LevelDBFS),
 				})
 			}
 		}

@@ -28,6 +28,10 @@ const (
 	// or reboot-stable when two identical cards are present, so devices with
 	// this kind report Stable=false and the wizard must warn (§6.4 step 1).
 	DeviceIDCardID DeviceIDKind = "card-id"
+	// DeviceIDALSAName and DeviceIDPulseName are inputs known by the name their
+	// own subsystem gives them rather than by a hardware identity (address.go).
+	DeviceIDALSAName  DeviceIDKind = "alsa-name"
+	DeviceIDPulseName DeviceIDKind = "pulse-name"
 )
 
 // Device is one detected audio CAPTURE input (§6.1, §6.4 step 1 "Select input
@@ -69,9 +73,7 @@ type Enumerator interface {
 // and the /dev/snd symlink directories — it never opens a PCM device, so it is
 // safe to call while a show is running and needs no audio-group privileges.
 //
-// Opening a capture stream on real hardware stays hardware-gated (BLOCKERS
-// B3/B4); enumeration, the ID scheme, and the friendly names are pure software
-// and are exercised by fixture tests.
+// Opening a device is the Hub's job (hub.go, gstreamer.go).
 type ALSAEnumerator struct {
 	// ProcRoot defaults to /proc/asound; DevRoot defaults to /dev/snd. Tests
 	// point both at a fixture tree.

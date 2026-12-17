@@ -125,9 +125,7 @@ services:
       # device identity is read from /dev/snd/by-id and by-path, which a
       # `devices:` entry would not carry (it copies device nodes only, once, at
       # create). Access to the nodes comes from the cgroup rule for ALSA's
-      # character major, below. This is device LISTING for the wizard — this
-      # build has no capture backend and refuses a real device by name (B3);
-      # Docker changes nothing about that.
+      # character major, below, and from the audio group above.
       - /dev/snd:/dev/snd
     device_cgroup_rules:
       - "c 116:* rwm"

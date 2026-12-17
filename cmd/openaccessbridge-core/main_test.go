@@ -296,6 +296,45 @@ func TestMediaGetsTheStoredInputProfile(t *testing.T) {
 	}
 }
 
+// TestASwappedSecondDeviceReachesMedia: two-device rooms (§6.5) differ only in
+// stream_devices, so a change there alone has to be pushed.
+func TestASwappedSecondDeviceReachesMedia(t *testing.T) {
+	dir := t.TempDir()
+	media := startFakeHelper(t, dir, ipc.SocketMedia, func(m ipc.Message) *ipc.Message {
+		payload, _ := json.Marshal(model.MediaCommandResult{OK: true})
+		return &ipc.Message{Type: m.Type, ID: m.ID, Payload: payload}
+	})
+	c := newMediaClient(filepath.Join(dir, ipc.SocketMedia), logging.Nop())
+	prof := model.AuditoriumProfile{ChannelMapping: "multi-device", InputDeviceID: "by-id:a,0",
+		StreamDevices: map[model.StreamType]string{model.StreamHI: "by-id:a,0", model.StreamVIN: "by-id:b,0"}}
+	if !c.configure(prof, true) {
+		t.Fatal("the first push did not happen")
+	}
+	if c.configure(prof, true) {
+		t.Error("an unchanged profile was pushed again")
+	}
+	prof.StreamDevices = map[model.StreamType]string{model.StreamHI: "by-id:a,0", model.StreamVIN: "by-id:c,0"}
+	if !c.configure(prof, true) {
+		t.Fatal("swapping only the VI-N device was not pushed")
+	}
+	media.mu.Lock()
+	last := media.received[len(media.received)-1]
+	media.mu.Unlock()
+	if !strings.Contains(string(last.Payload), "by-id:c,0") {
+		t.Errorf("the push did not carry the swapped device: %s", last.Payload)
+	}
+	// So must a change to nothing but an input's level.
+	for _, v := range []float64{20, 21} {
+		prof.InputSettings = map[string]model.InputSetting{"by-id:a,0": {Level: &v, LevelUnit: "dB"}}
+		if !c.configure(prof, true) {
+			t.Errorf("a new input level (%g dB) was not pushed", v)
+		}
+		if c.configure(prof, true) {
+			t.Error("an unchanged level was pushed again")
+		}
+	}
+}
+
 // TestMediaRefusalIsLoud: if the media process will not run the configured input,
 // the booth has to be told — silence here means "audio looks fine" while the
 // configured device is not the one running (guardrail #7).
@@ -544,7 +583,8 @@ func TestLastQualificationIsWrittenBack(t *testing.T) {
 		t.Errorf("a verdict from the reconfiguration itself must not be persisted, got %q", p.LastQualification)
 	}
 
-	// The next pass reads a settled verdict and records it.
+	// Once the streams have settled, the next pass records their verdict.
+	settle(sup)
 	sup.reconcile(context.Background())
 	got, ok, _ := store.GetAuditoriumProfile("screen-3")
 	if !ok {
@@ -556,6 +596,59 @@ func TestLastQualificationIsWrittenBack(t *testing.T) {
 	v, _ := store.GetSystemConfig()
 	if v.AudioDeviceCompat != "usb-XYZ-interface-00" {
 		t.Errorf("§10.8 audio_device_compat_profile = %q, want the device in play", v.AudioDeviceCompat)
+	}
+}
+
+// settle makes the last media configuration old enough for its verdicts to count.
+func settle(sup *supervisor) {
+	sup.media.mu.Lock()
+	sup.media.configuredAt = sup.media.configuredAt.Add(-mediaSettle)
+	sup.media.mu.Unlock()
+}
+
+// The test tone is "excellent" by construction, and an unplugged input has not
+// been measured. Neither is how this room's input measured.
+func TestOnlyTheRoomsOwnInputQualifiesIt(t *testing.T) {
+	for name, st := range map[string]model.AudioStreamState{
+		"tone":      {StreamType: model.StreamHI, Status: model.QualExcellent, InputDeviceID: "synthetic-HI", DeviceConnected: true},
+		"unplugged": {StreamType: model.StreamHI, Status: model.QualFailed, InputDeviceID: "by-id:usb-X,0"},
+	} {
+		dir := t.TempDir()
+		startFakeHelper(t, dir, ipc.SocketFirewall, func(m ipc.Message) *ipc.Message { return reply(m, cleanReport()) })
+		startFakeHelper(t, dir, ipc.SocketMedia, func(m ipc.Message) *ipc.Message {
+			var payload []byte
+			if m.Type == ipc.TypeMediaConfigure {
+				payload, _ = json.Marshal(model.MediaCommandResult{OK: true})
+			} else {
+				payload, _ = json.Marshal([]model.AudioStreamState{st})
+			}
+			return &ipc.Message{Type: m.Type, ID: m.ID, Payload: payload}
+		})
+		store := testStore(t, model.AuditoriumProfile{AuditoriumID: "screen-3", InputDeviceID: "by-id:usb-X,0", ChannelMapping: "mono:HI"})
+		sup := newSupervisor(t, store, dir)
+		sup.reconcile(context.Background())
+		settle(sup)
+		sup.reconcile(context.Background())
+		if p, _, _ := store.GetAuditoriumProfile("screen-3"); p.LastQualification != "" {
+			t.Errorf("%s: recorded %q as the input's qualification", name, p.LastQualification)
+		}
+	}
+}
+
+// Core usually starts before the media process is listening. The stored input
+// must follow on the next audio poll, not on the next full reconciliation.
+func TestTheStoredInputReachesALateMediaProcess(t *testing.T) {
+	dir := t.TempDir()
+	store := testStore(t, model.AuditoriumProfile{AuditoriumID: "screen-3", InputDeviceID: "by-id:usb-X,0", ChannelMapping: "mono:HI"})
+	sup := newSupervisor(t, store, dir)
+	sup.pollMedia() // nobody is listening yet
+	media := startFakeHelper(t, dir, ipc.SocketMedia, func(m ipc.Message) *ipc.Message {
+		payload, _ := json.Marshal(model.MediaCommandResult{OK: true})
+		return &ipc.Message{Type: m.Type, ID: m.ID, Payload: payload}
+	})
+	sup.pollMedia()
+	if !media.sawType(ipc.TypeMediaConfigure) {
+		t.Error("the stored input was not delivered once the media process answered")
 	}
 }
 

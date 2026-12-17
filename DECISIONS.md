@@ -2251,3 +2251,98 @@ trust than it has earned.
   Model License has not been reviewed by anyone qualified to.
 - **ACSP behaviour for a CPL with no auxiliary resources** — whether a server
   announces it, and how — is unknown until B1.
+
+---
+
+## D48 — Any input the OS can record from is an audio input, and one reader shares it (§6.1, §6.5)
+
+**Context.** Media could list sound cards and open none; every stream ran a test
+tone. The owner asked to hear a real HI/VI feed on a machine with a line input
+(left = HI, right = VI-N), and for the code to address anything the operating
+system can read as an audio input, so it carries over to other machines.
+
+**Decision.**
+
+1. **Inputs have addresses.** `input_device_id` is a detected identifier
+   (`by-id:`, `by-path:`, `card-id:`), `alsa:<PCM name>` or `pulse:<source>`,
+   each optionally with channels: `[3]` or `[3,4]`. Detected identifiers remain
+   the recommendation (§6.1); the other two reach what detection cannot
+   describe. The parser admits only characters real names use, because the name
+   goes into a gst-launch pipeline, and refuses ALSA's `file` and `tee` plugins,
+   which record (guardrail #5).
+2. **GStreamer reads them**, as a child process like the encoder (D20):
+   `alsasrc` or `pulsesrc`, 10 ms periods. It adds one package,
+   `gstreamer1.0-alsa`. The channel count is fixed ahead of `audioconvert`,
+   which would otherwise mix HI and VI-N together on a wider input.
+3. **One reader per input.** A card opens once, and HI, VI-N and the wizard may
+   all want it. `capture.Hub` opens it once and gives each its channels.
+4. **An absent input is not a refusal.** It is retried every 2 s, its address
+   resolved afresh, and reported as Failed with the reason meanwhile. An address
+   that can never work is refused when it is configured.
+5. **Inputs that run at another rate are converted to 48 kHz.** §6.1 fixes the
+   *internal* format; refusing a 44.1 kHz dongle would serve nobody.
+6. **A mono mapping on a wider input takes channel 1**, unless told otherwise.
+
+**Found on the way.**
+
+- Asked for a source that does not exist, PipeWire supplies another one and
+  reports no error. A `pulse:` source is therefore looked up before it is opened
+  and every 5 s after.
+- ALSA reports a device the account may not open as "No such file or directory".
+  Media checks access itself and says "audio group".
+- Core offered the stored input to media only every 15 s, and usually started
+  before media was listening, so each start put up to 15 s of test tone on the
+  air. It is now offered on the 2 s audio poll.
+- Core wrote the test tone's "excellent", and an unplugged input's "failed", into
+  `last_qualification`. Only a connected, real input is recorded now.
+- Core did not notice a change that touched only `stream_devices`, so a swapped
+  second device in a two-device room was not applied.
+
+**Measured (dev host, 2026-12-16).** On-board Line In: 48 kHz, 480-frame periods,
+four WebRTC listeners for 30 s with no loss and no dropouts, and recovery after
+another program held the card. The feed had gone quiet by then, so channel
+separation was shown on a PipeWire monitor source instead: tones 20 dB apart on
+left and right read -13.5 and -33.5 dBFS, and swapped with the mapping.
+
+Later the same day the owner played a title and listened to its HI track in a
+browser, through the Line In: "sounds clear". The input needed about +21 dB of
+gain; at +30 dB loud passages clipped.
+
+**Not shown.** See B3. The title had no VI-N track, so no real narration has been
+carried yet. Delay against the picture was not measured.
+
+---
+
+## D49 — The input's level and socket are set on the calibration page and kept by the appliance (§6.4, §10.5)
+
+**Context.** D48 left the input level to `alsamixer` and `alsactl`. The owner:
+"The end user will not have the luxury of entering anything into the terminal."
+
+**Decision.**
+
+1. The profile gains `input_settings`: per input, the socket, the level and the
+   §6.2 tier. `gain_notes` stays free text.
+2. Media sets them through the kernel's control interface directly. No mixer
+   program is added to the appliance.
+3. They are set before the first sample each time the input opens, and checked
+   every 5 s while it runs: boot scripts and desktop sound servers also move
+   mixers. A level that cannot be set is reported on the stream.
+4. The page changes the level while the meter runs, and whoever is listening
+   hears it. A change that is not saved is undone when the run ends.
+5. Saving records what the card reports, since the verdict was measured at that
+   level. A change of level alone does not restart the streams.
+6. One level covers both channels. Boost is used only for levels the card does
+   not reach without it.
+7. Where the controls cannot be told apart, there is no slider, rather than one
+   that might move another input.
+
+**Found on the way.** The tier chosen on the page judged the calibration and was
+then dropped. A room saved for both feeds re-opened as HI only. Two-device rooms
+had no control on the page. The advice and the summary were light text on white.
+
+**Shown (dev host, ALC1150, 2026-12-16).** Set and saved in a browser. With the
+app stopped, the socket, mute, level and boost were all changed; the app restored
+them on start, and again after another program moved the level while it ran.
+
+**Not shown.** USB devices: their control names are covered by unit tests only
+(B3).

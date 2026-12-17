@@ -86,7 +86,12 @@ type AuditoriumProfile struct {
 	// is whichever device the operator calibrated first, and is not authoritative
 	// on its own — ValidateInputs is.
 	StreamDevices map[StreamType]string `json:"stream_devices,omitempty"`
-	GainNotes     string                `json:"gain_notes"`
+	// InputSettings is how each input is set up, keyed by its address without a
+	// channel selection. Media puts these on the sound card whenever it opens the
+	// input, so a room keeps its level across a reboot or a replaced cable
+	// without anyone running a mixer program.
+	InputSettings map[string]InputSetting `json:"input_settings,omitempty"`
+	GainNotes     string                  `json:"gain_notes"`
 	// LastQualification is the last saved verdict for the input (§6.4 step 9).
 	LastQualification QualifierState `json:"last_qualification"`
 	CinemaServerIP    string         `json:"cinema_server_ip"`
@@ -106,6 +111,20 @@ type AuditoriumProfile struct {
 	// PreferredLanguages is the venue/show-configured default-language priority
 	// list (§5.4 multi-language default priority item 1).
 	PreferredLanguages []string `json:"preferred_languages,omitempty"`
+}
+
+// InputSetting is the setup of one audio input. An empty field means "not set
+// here": the sound card keeps whatever it has.
+type InputSetting struct {
+	// Tier is the §6.2 hardware tier the installer declared for this input.
+	Tier string `json:"input_tier,omitempty"`
+	// Connector is the socket the sound card records from, by its own name
+	// ("Line", "Rear Mic"), on a card that has more than one.
+	Connector string `json:"connector,omitempty"`
+	// Level is the input gain, in LevelUnit: "dB" where the card states its
+	// scale, "%" of its range where it does not.
+	Level     *float64 `json:"level,omitempty"`
+	LevelUnit string   `json:"level_unit,omitempty"`
 }
 
 // Identity strength labels (§10.5 note on expected_server_fingerprint).

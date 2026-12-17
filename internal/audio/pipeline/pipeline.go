@@ -193,7 +193,12 @@ func (s *Stream) Run(ctx context.Context, duringPlayback bool) error {
 		s.fail("capture source failed to start", false, false)
 		return err
 	}
-	s.noteConnection(true, "")
+	// A source that watches its device may have started without one: an input
+	// that is unplugged is retried, not refused (capture.Hub). It is connected
+	// when it says so or when audio arrives, whichever is seen first.
+	if _, connected, _ := s.health(); connected {
+		s.noteConnection(true, "")
+	}
 	s.probeEncoder(ctx)
 	// Whatever ends this chain — cancellation, a device that stopped, an error —
 	// takes the live encode and its subscribers with it. Leaving a gst-launch
@@ -220,8 +225,15 @@ func (s *Stream) Run(ctx context.Context, duringPlayback bool) error {
 			// as Failed rather than freeze the last healthy verdict (§1.2
 			// guardrail 7, §11.6 soak/hot-plug).
 			if now.Sub(lastFrame) > stale {
-				s.noteConnection(false, "no capture frames within the stale-frame deadline")
-				s.fail("capture device stopped delivering audio", false, false)
+				detail, reason, present := "no capture frames within the stale-frame deadline", "capture device stopped delivering audio", false
+				if hr, ok := s.src.(capture.HealthReporter); ok {
+					if h := hr.Health(); !h.Connected && h.Detail != "" {
+						// The source knows WHY, and the why is what staff can fix.
+						detail, reason, present = h.Detail, reason+": "+h.Detail, h.Present
+					}
+				}
+				s.noteConnection(false, detail)
+				s.fail(reason, present, false)
 			}
 		case f, ok := <-frames:
 			if !ok {
@@ -302,7 +314,7 @@ func (s *Stream) qualify(interleaved []float64, sampleRate, deviceChannels int, 
 		s.failLive("channel mapping impossible for this input: " + err.Error())
 		return
 	}
-	present, connected := s.health()
+	present, connected, warning := s.health()
 	// How much real time this block covers. It is MEASURED from the block, not
 	// assumed to be AnalysisWindow: frames are accumulated until the window is
 	// filled, so a device whose capture period is longer than the window
@@ -355,6 +367,10 @@ func (s *Stream) qualify(interleaved []float64, sampleRate, deviceChannels int, 
 		demote(&st, model.QualMarginal, "audio dropouts detected on this input")
 	}
 
+	if warning != "" {
+		demote(&st, model.QualMarginal, warning)
+	}
+
 	s.checkDelivery()
 	st.EncoderState = s.encoderState
 	st.LatencyMSEst = s.latencyEstimateMS()
@@ -395,7 +411,7 @@ func (s *Stream) fail(reason string, present, connected bool) {
 // — a configuration or stability fault rather than a disconnect. Presence comes
 // from the source's own health seam, never from an assumption.
 func (s *Stream) failLive(reason string) {
-	present, connected := s.health()
+	present, connected, _ := s.health()
 	s.fail(reason, present, connected)
 }
 
@@ -457,12 +473,12 @@ func (s *Stream) noteConnection(connected bool, detail string) {
 // that does not, the honest answer is what was just observed: a full analysis
 // window of frames arrived, so the device is present and delivering. The
 // closed-channel and stale-frame paths in Run cover the other direction.
-func (s *Stream) health() (present, connected bool) {
+func (s *Stream) health() (present, connected bool, warning string) {
 	if hr, ok := s.src.(capture.HealthReporter); ok {
 		h := hr.Health()
-		return h.Present, h.Connected
+		return h.Present, h.Connected, h.Warning
 	}
-	return true, true
+	return true, true, ""
 }
 
 // deliver hands one capture frame's mapped lane to the live encoder, starting
@@ -639,8 +655,11 @@ func (s *Stream) probeEncoder(ctx context.Context) {
 func (s *Stream) observeArrival(f capture.Frame, gap time.Duration) {
 	s.frames++
 	period := time.Duration(framePeriodMS(f)) * time.Millisecond
-	if period <= 0 || s.frames <= 1 {
-		// The first frame's "gap" is start-up latency, not a dropout.
+	if period <= 0 || s.frames <= 1 || !s.connected {
+		// The first frame's "gap" is start-up latency, not a dropout. Nor is the
+		// time an input spent disconnected: that was reported as what it was, and
+		// counting it here would turn one unplugged cable into thousands of
+		// dropouts.
 		return
 	}
 	limit := s.cfg.DropoutAfter

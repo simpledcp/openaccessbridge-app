@@ -277,9 +277,9 @@ func audioChecks(st model.SystemReadiness, budgets LatencyBudgets) []model.PreSh
 			// perfectly is not this auditorium's audio, and a green tick here
 			// would send a booth to open a house on a test tone.
 			c.State = model.CheckUnmeasurable
-			c.Detail = "this feed is a generated TEST TONE, not this auditorium's audio — no capture hardware (BLOCKER B3)"
-			c.Remedy = "Do not present this as the room's audio. Real capture hardware has to be connected " +
-				"and the §6.4 wizard re-run against it before this item can mean anything."
+			c.Detail = "this feed is a generated TEST TONE, not this auditorium's audio — no audio input is configured for it"
+			c.Remedy = "Do not present this as the room's audio. Select the room's audio input in the " +
+				"§6.4 calibration wizard and save it before this item can mean anything."
 		case found.InputPresent == model.TriYes && found.StreamActive == model.TriYes &&
 			(found.Quality == model.QualExcellent || found.Quality == model.QualUsable):
 			c.State = model.CheckPass

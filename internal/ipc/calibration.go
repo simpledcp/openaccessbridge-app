@@ -24,4 +24,9 @@ const (
 	// TypeMediaCalibrateStop — core → helper: end the calibration run and release
 	// the input. The reply is a calibration.Report describing the stopped run.
 	TypeMediaCalibrateStop = "media.calibrate.stop"
+	// TypeMediaInputLevel — core → helper: read one input's sound card settings
+	// (socket and level), or try new ones while that input is being measured. A
+	// trial is undone when the run ends; keeping it is what saving the profile
+	// does. Request calibration.LevelRequest, reply calibration.LevelReport.
+	TypeMediaInputLevel = "media.input.level"
 )

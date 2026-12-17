@@ -50,13 +50,13 @@ func TestAPairingWithOneRealDeviceIsRefusedForThatDevice(t *testing.T) {
 		ChannelMapping: "multi-device",
 		StreamDevices: map[model.StreamType]string{
 			model.StreamHI:  syntheticDevicePrefix + "hi-dongle",
-			model.StreamVIN: "usb-audio-real-dongle",
+			model.StreamVIN: "by-id:usb-audio-real-dongle,0",
 		},
 	})
 	if res.OK {
-		t.Fatal("a pairing naming a real capture device was accepted (BLOCKERS B3/B4)")
+		t.Fatal("a pairing naming a real capture device was accepted on a host that cannot open one")
 	}
-	if !strings.Contains(res.Error, "usb-audio-real-dongle") {
+	if !strings.Contains(res.Error, "by-id:usb-audio-real-dongle,0") {
 		t.Fatalf("the refusal does not name the device it cannot open: %s", res.Error)
 	}
 	if !strings.Contains(res.Error, string(model.StreamVIN)) {

@@ -1,7 +1,8 @@
 // Package capture is the audio capture abstraction for openaccessbridge-media
-// (buildplan.md §6.1). Capture is an interface with a synthetic-tone source so the
-// pipeline can be smoke-tested end-to-end locally with no hardware; the real ALSA
-// source is hardware-gated (BLOCKERS B3/B4) and lives behind the same Source seam.
+// (buildplan.md §6.1). Capture is an interface with two implementations: a
+// synthetic tone, so the pipeline can be smoke-tested with no hardware, and the
+// Hub's sources, which read real inputs (hub.go). An input is named by an
+// Address (address.go) and may be anything the operating system can record from.
 //
 // Captured audio is transient CONTENT: it lives only in memory and is never
 // persisted or logged (guardrail #5, §9.4).

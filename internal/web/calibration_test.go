@@ -38,6 +38,14 @@ type fakeCalDriver struct {
 
 	last  calibration.Request
 	stops int
+
+	level     calibration.LevelReport
+	lastLevel calibration.LevelRequest
+}
+
+func (f *fakeCalDriver) Level(req calibration.LevelRequest) (calibration.LevelReport, error) {
+	f.lastLevel = req
+	return f.level, f.fail
 }
 
 func (f *fakeCalDriver) Devices() (calibration.DeviceList, error) {
@@ -568,6 +576,11 @@ type domSnapshot map[string]struct {
 
 func renderFrames(t *testing.T, frames ...CalibrationReport) []domSnapshot {
 	t.Helper()
+	return runCalibratePage(t, frames)
+}
+
+func runCalibratePage(t *testing.T, frames any) []domSnapshot {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed; the rendered-page assertions need a JS runtime")
@@ -722,6 +735,9 @@ func (d *countingDriver) Measure(req calibration.Request) (calibration.Report, e
 }
 
 func (d *countingDriver) Stop() (calibration.Report, error) { return calibration.Report{}, nil }
+func (d *countingDriver) Level(calibration.LevelRequest) (calibration.LevelReport, error) {
+	return calibration.LevelReport{}, nil
+}
 
 func (d *countingDriver) count() int {
 	d.mu.Lock()
@@ -760,5 +776,189 @@ func TestMeterStreamStopsPollingWhenTheBrowserDisconnects(t *testing.T) {
 	if grew := drv.count() - settled; grew != 0 {
 		t.Errorf("the meter kept measuring %d more times after the client disconnected; "+
 			"every reload would leave a goroutine polling openaccessbridge-media forever", grew)
+	}
+}
+
+// An input is whatever the OS can record from, so the wizard has to be able to
+// name one the detection does not list, and particular channels of one it does.
+func TestWizardComposesInputAddresses(t *testing.T) {
+	s, store := newCalibrationServer(t, &fakeCalDriver{list: calibration.DeviceList{
+		HardwareCapture: true,
+		Devices:         []capture.Device{{ID: testScarlett, FriendlyName: "Scarlett", Channels: 8, Stable: true}},
+	}})
+	ts := httptest.NewServer(s.AdminHandler())
+	defer ts.Close()
+	list := func() json.RawMessage {
+		resp, err := http.Get(ts.URL + "/api/admin/calibration/devices")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var raw json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	fresh := list()
+	if err := store.PutAuditoriumProfile(model.AuditoriumProfile{
+		AuditoriumID: "screen-3", InputDeviceID: "alsa:booth[3,4]", ChannelMapping: "stereo:L=HI,R=VI-N",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved := list()
+
+	type pick map[string]string
+	frames := []map[string]any{
+		{"devices": fresh, "pick": pick{"device": testScarlett, "use": "dual"}},
+		{"devices": fresh, "pick": pick{"device": testScarlett, "channels": " 3, 4", "use": "dual"}},
+		{"devices": fresh, "pick": pick{"device": testScarlett, "channels": "5", "use": "HI"}},
+		{"devices": fresh, "pick": pick{"device": "custom", "custom-device": "pulse:default", "channels": "", "use": "dual"}},
+		{"devices": saved, "pick": pick{"use": "dual"}},
+	}
+	want := []struct{ address, mapping, not string }{
+		{testScarlett, "stereo:L=HI,R=VI-N", ""},
+		{testScarlett + "[3,4]", "stereo:L=HI,R=VI-N", ""},
+		{testScarlett + "[5]", "mono:HI", "stereo-pair"},
+		{"pulse:default", "stereo:L=HI,R=VI-N", ""},
+		{"alsa:booth[3,4]", "stereo:L=HI,R=VI-N", ""}, // re-opened from the saved profile
+	}
+	for i, snap := range runCalibratePage(t, frames) {
+		if got := snap["address"].Text; got != want[i].address {
+			t.Errorf("case %d: the page submits %q, want %q", i, got, want[i].address)
+		}
+		m := snap["mappings"].Text
+		if !strings.Contains(m, want[i].mapping) || (want[i].not != "" && strings.Contains(m, want[i].not)) {
+			t.Errorf("case %d: mappings offered: %s", i, m)
+		}
+	}
+}
+
+// The server judges a channel selection by the channels selected, and saves the
+// address as given.
+func TestSavingAChannelSelection(t *testing.T) {
+	drv := &fakeCalDriver{
+		list: calibration.DeviceList{HardwareCapture: true, Devices: []capture.Device{{ID: testScarlett, Channels: 8, Stable: true}}},
+		kind: calibration.SourceHardware, measuredMS: 4000,
+		streams: []model.AudioStreamState{measuredStream(model.StreamHI, model.ChannelLeft, testScarlett+"[3,4]")},
+	}
+	s, store := newCalibrationServer(t, drv)
+	ts := httptest.NewServer(s.AdminHandler())
+	defer ts.Close()
+	body := map[string]string{"device_id": testScarlett + "[3,4]", "channel_mapping": "stereo:L=HI,R=VI-N", "use": "dual"}
+	if resp, b := postJSON(t, ts, "/api/admin/calibration/save", body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("save: %d %s", resp.StatusCode, b)
+	}
+	if p, _, _ := store.GetAuditoriumProfile("screen-3"); p.InputDeviceID != testScarlett+"[3,4]" || p.LastQualification == "" {
+		t.Errorf("saved %q, qualification %q", p.InputDeviceID, p.LastQualification)
+	}
+	body["device_id"] = testScarlett + "[3]"
+	if resp, _ := postJSON(t, ts, "/api/admin/calibration/save", body); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("a stereo split of one channel was saved: %d", resp.StatusCode)
+	}
+}
+
+// Everything an installer sets up on the page is saved with the room: nobody at
+// a theater opens a terminal to run a mixer. What is saved is what the card
+// reports, because the verdict was measured at that level.
+func TestSavingKeepsTheInputsLevelSocketAndTier(t *testing.T) {
+	v := 21.0
+	drv := &fakeCalDriver{
+		list:  calibration.DeviceList{HardwareCapture: true, Devices: []capture.Device{{ID: testScarlett, Channels: 2, Stable: true}}},
+		level: calibration.LevelReport{Controls: capture.Controls{Connector: "Line", Level: &v, LevelUnit: "dB"}},
+	}
+	s, store := newCalibrationServer(t, drv)
+	ts := httptest.NewServer(s.AdminHandler())
+	defer ts.Close()
+	save := func(device string, extra map[string]any) CalibrationSaveResponse {
+		t.Helper()
+		body := map[string]any{"device_id": device, "channel_mapping": "mono:HI", "use": "HI", "input_tier": "tier0_builtin_jack"}
+		for k, x := range extra {
+			body[k] = x
+		}
+		resp, b := postJSON(t, ts, "/api/admin/calibration/save", body)
+		var out CalibrationSaveResponse
+		if err := json.Unmarshal(b, &out); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("save: %d %s", resp.StatusCode, b)
+		}
+		return out
+	}
+	out := save(testScarlett+"[2]", nil)
+	p, _, _ := store.GetAuditoriumProfile("screen-3")
+	got := p.InputSettings[testScarlett]
+	if got.Level == nil || *got.Level != 21 || got.LevelUnit != "dB" || got.Connector != "Line" || got.Tier != "tier0_builtin_jack" {
+		t.Errorf("saved %+v", p.InputSettings)
+	}
+	if !strings.Contains(out.Note, "21 dB") {
+		t.Errorf("the installer is not told the level was saved: %q", out.Note)
+	}
+
+	// A level that cannot be read now must not erase the one that works.
+	drv.level = calibration.LevelReport{Error: "busy"}
+	out = save(testScarlett, nil)
+	p, _, _ = store.GetAuditoriumProfile("screen-3")
+	if l := p.InputSettings[testScarlett].Level; l == nil || *l != 21 || !strings.Contains(out.Note, "kept") {
+		t.Errorf("level %v, note %q", l, out.Note)
+	}
+
+	// The second half of a pair keeps the first half's settings; a new single
+	// input drops settings of inputs the room no longer uses.
+	save(testScarlett, map[string]any{"part_of_pairing": true})
+	save("alsa:second", map[string]any{"part_of_pairing": true, "channel_mapping": "mono:VI-N", "use": "VI-N"})
+	if p, _, _ = store.GetAuditoriumProfile("screen-3"); len(p.InputSettings) != 2 {
+		t.Errorf("a pair saved %d settings", len(p.InputSettings))
+	}
+	save("alsa:third", nil)
+	if p, _, _ = store.GetAuditoriumProfile("screen-3"); len(p.InputSettings) != 1 {
+		t.Errorf("settings left behind: %+v", p.InputSettings)
+	}
+}
+
+func TestLevelRequestsReachTheMediaProcess(t *testing.T) {
+	drv := &fakeCalDriver{}
+	s, _ := newCalibrationServer(t, drv)
+	ts := httptest.NewServer(s.AdminHandler())
+	defer ts.Close()
+	resp, _ := postJSON(t, ts, "/api/admin/calibration/level", map[string]any{"device_id": testScarlett, "level": 0})
+	if resp.StatusCode != http.StatusOK || drv.lastLevel.Level == nil || *drv.lastLevel.Level != 0 {
+		t.Errorf("a level of 0 dB was not passed on: %d %+v", resp.StatusCode, drv.lastLevel)
+	}
+	rec := httptest.NewRecorder()
+	s.PatronHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/admin/calibration/level", strings.NewReader("{}")))
+	if rec.Code == http.StatusOK {
+		t.Error("a patron can change the input level")
+	}
+}
+
+// Re-opening a saved room shows that room. The page used to come back with the
+// first use in the list, so a room saved as "both feeds" offered no mapping of
+// its own, and saving again would have dropped VI-N.
+func TestThePageReopensASavedRoomAsSaved(t *testing.T) {
+	s, store := newCalibrationServer(t, &fakeCalDriver{list: calibration.DeviceList{
+		HardwareCapture: true, Devices: []capture.Device{{ID: testScarlett, FriendlyName: "Scarlett", Stable: true}},
+	}})
+	open := func(p model.AuditoriumProfile) domSnapshot {
+		t.Helper()
+		p.AuditoriumID = "screen-3"
+		if err := store.PutAuditoriumProfile(p); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		s.AdminHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/admin/calibration/devices", nil))
+		return runCalibratePage(t, []map[string]any{{"devices": json.RawMessage(rec.Body.Bytes()), "reopen": true}})[0]
+	}
+	got := open(model.AuditoriumProfile{
+		InputDeviceID: testScarlett + "[3,4]", ChannelMapping: "stereo:L=HI,R=VI-N",
+		InputSettings: map[string]model.InputSetting{testScarlett: {Tier: "tier3_balanced"}},
+	})
+	if got["use"].Text != "dual" || got["mapping"].Text != "stereo:L=HI,R=VI-N" || got["tier"].Text != "tier3_balanced" ||
+		got["address"].Text != testScarlett+"[3,4]" || got["pairing"].Text != "false" {
+		t.Errorf("re-opened as %+v", got)
+	}
+	got = open(model.AuditoriumProfile{ChannelMapping: "multi-device", InputDeviceID: "alsa:b", StreamDevices: map[model.StreamType]string{
+		model.StreamHI: testScarlett, model.StreamVIN: "alsa:b",
+	}})
+	if got["use"].Text != "HI" || got["address"].Text != testScarlett || got["pairing"].Text != "true" {
+		t.Errorf("a pair re-opened as %+v", got)
 	}
 }

@@ -63,6 +63,25 @@ var src = fs.readFileSync(process.argv[2], "utf8");
 
 var frames = JSON.parse(fs.readFileSync(0, "utf8"));
 var out = frames.map(function (f) {
+  // A frame with "pick" drives the pickers instead of the meter: it loads a
+  // device list, then types into fields, and reports the address submitted.
+  if (f.pick) {
+    window.__calibrate.fillDevices(f.devices);
+    Object.keys(f.pick).forEach(function (id) { document.getElementById(id).value = f.pick[id]; });
+    window.__calibrate.onDeviceChange();
+    return {
+      address: { text: window.__calibrate.deviceAddress(), class: "" },
+      mappings: { text: nodes.mapping.children.map(function (c) { return c.value; }).join(" "), class: "" }
+    };
+  }
+  // A "reopen" frame loads a device list and reports what the page came up with.
+  if (f.reopen) {
+    window.__calibrate.fillDevices(f.devices);
+    var up = { address: { text: window.__calibrate.deviceAddress(), class: "" } };
+    ["use", "mapping", "tier"].forEach(function (id) { up[id] = { text: nodes[id].value, class: "" }; });
+    up.pairing = { text: String(!!nodes.pairing.checked), class: "" };
+    return up;
+  }
   window.__calibrate.render(f);
   var snap = {};
   Object.keys(nodes).forEach(function (id) {

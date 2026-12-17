@@ -13,6 +13,9 @@ type Health struct {
 	// Detail is a short, content-free explanation for a false value, shown to
 	// staff verbatim (e.g. "device node disappeared").
 	Detail string
+	// Warning is something wrong with an input that IS delivering audio, such as
+	// a saved level that could not be set.
+	Warning string
 }
 
 // HealthReporter is an OPTIONAL capability a Source may implement. It is a
@@ -21,8 +24,8 @@ type Health struct {
 //
 // The pipeline consults it every analysis block: a source that implements it is
 // authoritative about presence/connection, and one that does not falls back to
-// "frames are arriving, so the device is delivering audio". The real ALSA source
-// (hardware-gated, BLOCKERS B3/B4) implements this by watching its device node.
+// "frames are arriving, so the device is delivering audio". The Hub's
+// sources implement it from what opening and reading the device actually did.
 type HealthReporter interface {
 	Health() Health
 }

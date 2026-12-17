@@ -165,7 +165,7 @@
     if (!syn.length) return "";
     return " " + syn.join(" and ") +
       (syn.length > 1 ? " are SYNTHETIC test tones" : " is a SYNTHETIC test tone") +
-      ", not the booth feed (BLOCKER B3).";
+      ", not the booth feed — no audio input is configured.";
   }
 
   /* ---- §8.2 caption-path rows --------------------------------------------- */
@@ -411,7 +411,7 @@
     }
     if (sum.synthetic_source) {
       return row("Input device", sum.input_device_id, STATE_WARN,
-        "a generated test tone standing in for the booth feed (BLOCKER B3) — " +
+        "a generated test tone standing in for the booth feed until an audio input is configured — " +
         "every figure below describes the tone, not this auditorium");
     }
     return row("Input device", sum.input_device_id, null);
@@ -646,7 +646,7 @@
     if (!id) return row("Audio device profile", "not recorded", STATE_UNKNOWN);
     if (id.indexOf("synthetic-") === 0) {
       return row("Audio device profile", id, STATE_WARN,
-        "a generated stand-in, not a real input device — nothing has qualified this booth's hardware (BLOCKER B3)");
+        "a generated stand-in, not a real input device — nothing has qualified this booth's hardware");
     }
     return row("Audio device profile", id, null);
   }

@@ -194,12 +194,41 @@ which copies the device nodes once at create and drops the `by-id`/`by-path`
 symlink directories the stable §6.1 device identity is read from. It also gets
 `/proc/asound` unmasked, since Docker hides it from every unprivileged container
 and `media` would otherwise report a booth with no sound subsystem (it says so
-now, rather than listing no inputs — guardrail #7). This buys **device listing
-for the §6.4 wizard**, no more: this build has no capture backend and refuses a
-real device by name (B3), and Docker changes nothing about that. On a host with
+now, rather than listing no inputs — guardrail #7). On a host with
 no sound device Compose refuses to start `media` at all; remove the `/dev/snd`
 bind there, and the process serves its synthetic tones (which the patron
 surface declares as such).
+
+#### Choosing the audio input
+
+The same for a native install. Pick the input in the calibration wizard
+(`/admin/calibrate`); `openaccessbridge-media --list-devices` prints the same
+list. An input is stored as an address, and anything the operating system can
+record from has one:
+
+| Address | Names |
+|---|---|
+| `by-id:…`, `by-path:…`, `card-id:…` | a sound card found by detection. Prefer these: they survive a reboot (a `card-id:` may not) |
+| `alsa:<name>` | any ALSA device, including ones defined in `asound.conf`: `alsa:default`, `alsa:hw:CARD=USB,DEV=0` |
+| `pulse:<name>` | a PulseAudio or PipeWire source, or `pulse:default` |
+
+Add `[3]` or `[3,4]` to use those channels of the input, counted from 1. Without
+that, a mono mapping takes channel 1 and a stereo mapping takes channels 1 and 2.
+
+- The account running `media` must be in the `audio` group for ALSA devices. The
+  systemd unit and the compose file do this.
+- `pulse:` needs a sound server this account can reach. A service account on an
+  appliance normally has none, so use the ALSA address there. Listing its sources
+  needs `gst-device-monitor-1.0` (package `gstreamer1.0-plugins-base-apps`),
+  which the image does not carry.
+- An input that is unplugged or busy shows as Failed with the reason, and starts
+  by itself when it is available again.
+- The socket and the input level are set on the same page, beside the live meter,
+  and saved with the room. The appliance sets them again whenever it opens the
+  input, so nothing has to be stored with `alsactl`, and it corrects them within
+  a few seconds if other software moves them. An input whose level is set
+  elsewhere (a `pulse:` source, or an interface with its own knobs) says so
+  instead of showing a slider.
 
 #### Upgrades and rollback — offline
 

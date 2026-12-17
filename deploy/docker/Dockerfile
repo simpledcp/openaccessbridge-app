@@ -70,20 +70,20 @@ ARG BUILD_NUMBER
 # ca-certificates:           core fetches http(s) caption locators with the system trust store
 #                            (internal/caption/resolver); the native install has the host's
 # libcap2-bin:               setcap, below
-# No gstreamer1.0-alsa: nothing in this build opens a capture device (B3); it
-# joins the image with the capture backend that needs it.
+# gstreamer1.0-alsa:         alsasrc, which reads the booth's audio input (internal/audio/capture)
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         gstreamer1.0-tools \
         gstreamer1.0-plugins-base \
         gstreamer1.0-plugins-good \
+        gstreamer1.0-alsa \
         nftables \
         ca-certificates \
         libcap2-bin \
     && rm -rf /var/lib/apt/lists/* \
-    # Every element the encoder and its smoke test build a pipeline from must be
+    # Every element the capture, the encoder and its smoke test are built from must be
     # here, or the build fails now rather than the first show failing later.
-    && for e in fdsrc rawaudioparse audioconvert audioresample capsfilter opusenc rtpopuspay udpsink audiotestsrc fakesink level; do \
+    && for e in fdsrc rawaudioparse audioconvert audioresample capsfilter opusenc rtpopuspay udpsink audiotestsrc fakesink level alsasrc fdsink; do \
          gst-inspect-1.0 --exists "$e" || { echo >&2 "GStreamer element '$e' is missing from the runtime image"; exit 1; }; \
        done \
     # The base image ships a spare interactive account (uid 1000); nothing here uses one.

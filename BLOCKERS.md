@@ -50,13 +50,11 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
 - **Needed:** mini-PC mic jacks, USB dongles/interfaces, TRS/TRRS adapters,
   RCA→3.5 wiring, attenuator pads, ground-loop isolators; real glass-to-ear
   latency measurement (wired vs Bluetooth) on a phone fleet.
-- **Seam in code:** capture is an interface with a synthetic-tone source; the
-  qualifier/mapper are unit-tested on synthetic fixtures. No real-device latency
-  is asserted.
-- **Under Docker (D45, 2026-08-27):** the media container gets the host's live
-  `/dev/snd` and an unmasked `/proc/asound`, which buys device LISTING for the
-  §6.4 wizard and nothing more — media still refuses to open a real device by
-  name. Docker changes nothing about this blocker.
+- **Capture is written (D48, 2026-12-16).** Media opens real inputs, and was
+  run on this host's on-board Line In (ALC1150). What stays blocked is
+  everything that needs the kit: no USB dongle or interface, no input wider than
+  two channels, and no unplugging of real hardware has been tried, and no
+  latency from a real ADC has been measured.
 - **Clears:** known-good hardware kit (§6.2), compatibility matrix (§11.3),
   gates G2a/G2b.
 - **Now audible, which raises the stakes (2026-08-20):** the §6.7 path delivers
@@ -250,7 +248,7 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
 - **Needed — real HI capture (B3):** the field question — does transcription of
   a real processor's HI output, through the shipped consumer ADC path, behave
   like the corpus — cannot be answered until B3 provides a real input. Media
-  refuses real capture devices in this build
+  refused real capture devices when this was written (it opens them since D48)
   (`cmd/openaccessbridge-media/main.go:251-255`).
 - **Needed — legal and licence review:** go criterion 6 needs a qualified
   review of every candidate's licence, including the Zipformer and the online

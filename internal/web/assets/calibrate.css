@@ -36,16 +36,18 @@ h3 { font-size: 0.95rem; margin: 0.8rem 0 0.2rem; }
 .meter .bar .floor {
   position: absolute; top: 0; bottom: 0; width: 2px; background: #37474f;
 }
-.meter .figures { font-size: 0.85rem; color: #444; }
-.meter .flags { font-size: 0.85rem; font-weight: 700; color: #b00020; }
-.meter .reasons { font-size: 0.85rem; color: #555; margin: 0.2rem 0 0; }
+.meter .figures { font-size: 0.85rem; opacity: 0.8; }
+.meter .flags { font-size: 0.85rem; font-weight: 700; background: #b00020; color: #fff; padding: 0.1rem 0.5rem; border-radius: 4px; display: inline-block; }
+.meter .reasons { font-size: 0.85rem; opacity: 0.8; margin: 0.2rem 0 0; }
 
-.rec { border-left: 4px solid #b0bec5; padding: 0.4rem 0.7rem; margin: 0.5rem 0; background: #fff; }
+.rec { border-left: 4px solid #b0bec5; padding: 0.4rem 0.7rem; margin: 0.5rem 0; background: #fff; color: #222; }
 .rec.blocking { border-left-color: #b00020; }
 .rec.important { border-left-color: #ffb300; }
 .rec.advisory { border-left-color: #1558d6; }
 .rec .action { font-weight: 700; }
 .rec .why { font-size: 0.85rem; color: #555; }
 
-#summary { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 0.8rem; }
+#summary { background: #fff; color: #222; white-space: pre-wrap; border: 1px solid #ddd; border-radius: 8px; padding: 0.8rem; }
+#level { width: min(24rem, 70%); vertical-align: middle; }
+
 #save-note { font-weight: 700; }

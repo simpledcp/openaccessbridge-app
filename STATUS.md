@@ -290,9 +290,9 @@ could not be reached on an appliance an operator had actually set up. The
 `internal/invariants` suite now asserts that a setting with a reader has a
 writer, and that the build number is stamped.
 
-- **The §6.4 wizard has no hardware path to measure.** `calibration.SourceHardware`
-  is implemented and tested, but nothing on this image can emit it — the single
-  line that becomes a real-device open is the synthetic-device-id refusal (B3/B4).
+- **Real audio inputs work, on one sound card so far (D48).** The §6.4 wizard
+  measures, and media serves, any input the OS can record from. It has been run
+  on one on-board Line In and one PipeWire source; the §6.2 kit is still B3.
 - **Support mode opens the WINDOW, not a tunnel.** §9.4's session is built —
   bounded, audited, outbound-only, visibly indicated — but this appliance has no
   tunnel client and no support endpoint of its own, so nothing dials out. Every

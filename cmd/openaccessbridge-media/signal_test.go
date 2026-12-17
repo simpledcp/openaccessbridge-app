@@ -39,7 +39,7 @@ func newLoggedManager(t *testing.T, logs *syncBuffer) *manager {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	log := logging.New(logging.Options{Component: "media-test", JSON: true, Writer: logs})
-	m := newManagerFor(ctx, log, encode.Select(), "", true)
+	m := newManagerFor(ctx, log, encode.Select(), noInputs(), "", true)
 	t.Cleanup(func() {
 		m.stopAll()
 		cancel()

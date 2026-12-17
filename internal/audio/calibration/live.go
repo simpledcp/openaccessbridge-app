@@ -10,9 +10,8 @@ package calibration
 // They carry MEASUREMENTS and configuration only, never samples (guardrail #5).
 //
 // PROVENANCE IS PART OF THE MEASUREMENT. Every report says what actually
-// produced it. This appliance image has no ALSA capture source (BLOCKERS B3/B4),
-// so the only source it can run is the synthetic tone; a wizard that measured
-// that tone and presented the result as a calibration of the booth's named input
+// produced it. The test tone can be run in place of an input; a wizard that
+// measured that tone and presented the result as a calibration of the booth's named input
 // would be writing a verdict nobody took into §10.5's last_qualification. So
 // SourceKind travels with every report, Qualified() is the single place that
 // decides whether a verdict may be persisted against a device, and a report that
@@ -56,7 +55,7 @@ type SourceKind string
 
 const (
 	// SourceNone: nothing was measured. Either no run is active, or the run was
-	// refused because this build cannot open what was asked for.
+	// refused, or the selected input is not delivering audio.
 	SourceNone SourceKind = "none"
 	// SourceHardware: a real capture device was opened and its own signal was
 	// measured. This is the ONLY kind that may qualify a device (§6.4 step 9).
@@ -92,8 +91,8 @@ type Report struct {
 	SourceKind   SourceKind `json:"source_kind"`
 	SourceDetail string     `json:"source_detail,omitempty"`
 	// RequestedDeviceID is the device the installer picked; DeviceID is the
-	// device the measurement actually came from. On a host with no capture
-	// backend they differ, and the wizard renders the difference LOUDLY rather
+	// device the measurement actually came from. While the input is delivering
+	// nothing DeviceID is empty, and the wizard renders the difference LOUDLY rather
 	// than letting the requested name caption a tone's measurements.
 	RequestedDeviceID string      `json:"requested_device_id"`
 	DeviceID          string      `json:"device_id"`
@@ -143,6 +142,20 @@ const MinMeasureMS = 1500
 // describes the input rather than the moment the capture opened.
 func (r Report) Settled() bool { return r.MeasuredMS >= MinMeasureMS }
 
+// LevelRequest reads an input's socket and level, or tries new ones. A field
+// left empty is not changed; with both empty nothing is.
+type LevelRequest struct {
+	DeviceID  string   `json:"device_id"`
+	Connector string   `json:"connector,omitempty"`
+	Level     *float64 `json:"level,omitempty"`
+}
+
+// LevelReport is how the input is set up after the request.
+type LevelReport struct {
+	capture.Controls
+	Error string `json:"error,omitempty"`
+}
+
 // DeviceList is openaccessbridge-media's answer to the §6.4 step-1 device
 // picker.
 type DeviceList struct {
@@ -152,7 +165,7 @@ type DeviceList struct {
 	// one empty dropdown (§6.3 presence/device health).
 	Error string `json:"error,omitempty"`
 	// HardwareCapture reports whether this build can OPEN any of the listed
-	// devices. False on an image with no ALSA capture source (BLOCKERS B3/B4):
+	// devices. False on a host without GStreamer's ALSA plugin:
 	// the devices can still be listed, selected and saved into the auditorium
 	// profile, but nothing on them can be measured here.
 	HardwareCapture bool   `json:"hardware_capture"`

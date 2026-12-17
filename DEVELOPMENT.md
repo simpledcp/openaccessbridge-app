@@ -23,9 +23,10 @@ at `/home/libserv-2/go-sdk` (hence references to that path in `STATUS.md` /
 
 - **GStreamer 1.x runtime** (`gst-launch-1.0` + the `opusenc`, `audiotestsrc`,
   `level` elements) — enables the real synthetic-tone → Opus smoke test in
-  `internal/audio/encode` and live audio in `openaccessbridge-media`. Without it
-  that one test skips and the media helper falls back to its synthetic seam.
-  - Debian/Ubuntu: `sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good`
+  `internal/audio/encode`, live audio in `openaccessbridge-media`, and reading
+  real audio inputs (`gstreamer1.0-alsa`). Without it those tests skip and no
+  audio is served.
+  - Debian/Ubuntu: `sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa`
 - **nftables + root** — only to apply *real* firewall rules on an appliance.
   Off-appliance, `openaccessbridge-firewall` runs in dry-run mode and verifies via
   self-introspection; rule generation is unit-tested with no privileges.
@@ -78,6 +79,9 @@ RT=/tmp/oab; mkdir -p "$RT"
 ./bin/openaccessbridge-media    --socket-dir="$RT" &      # synthetic HI/VI-N streams
 ./bin/openaccessbridge-core --config "$RT/config.db" \
     --patron-bind 127.0.0.1:8080 --admin-bind 127.0.0.1:8090 --socket-dir="$RT" &
+
+# To hear a real input, run media as an account in the "audio" group and pick
+# the input at /admin/calibrate (deploy/README.md, "Choosing the audio input").
 
 # Patron page:  http://127.0.0.1:8080/accessibility
 # Admin board:  http://127.0.0.1:8090/admin   (first boot: create credentials)

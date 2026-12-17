@@ -145,7 +145,7 @@ func (s *supervisor) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-poll.C:
-			s.media.poll()
+			s.pollMedia()
 		case <-posture.C:
 			s.reconcile(ctx)
 		case <-s.supportChanged:
@@ -154,6 +154,18 @@ func (s *supervisor) loop(ctx context.Context) {
 			s.reconcile(ctx)
 		}
 	}
+}
+
+// pollMedia refreshes the audio state and makes sure the media process is
+// running the stored input. It is on the fast cadence because a media process
+// serves its test tone until it is told otherwise: waiting for the next full
+// reconciliation put up to 15 s of tone on the air after every start, and as
+// long between saving an input in the wizard and hearing it. An unchanged
+// profile is not sent again.
+func (s *supervisor) pollMedia() {
+	aud, ok := auditoriumProfile(s.store)
+	s.media.configure(aud, ok)
+	s.media.poll()
 }
 
 // reconcile brings the running system in line with the stored configuration and
@@ -201,7 +213,7 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	//    decides which addresses the next patron to join is told to try, so it
 	//    should not wait behind an audio reconfiguration (D27).
 	s.media.applyPatronScope(client)
-	reconfigured := s.media.configure(aud, hasProfile)
+	s.media.configure(aud, hasProfile)
 	s.media.poll()
 
 	// 4. Dashboard facts + the §10.8 record.
@@ -223,7 +235,7 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	s.supportActive = model.TriOf(sessionOpen)
 	s.mu.Unlock()
 
-	if !reconfigured {
+	if !s.media.justConfigured() {
 		// A verdict read microseconds after the streams were rebuilt describes the
 		// restart, not the auditorium's input. Persisting it would write a fault
 		// this appliance caused itself into §10.5's last_qualification, which is a
@@ -366,7 +378,7 @@ func (s *supervisor) recordAudioQualification(aud model.AuditoriumProfile, hasPr
 	if worst == "" {
 		return
 	}
-	if hasProfile && aud.LastQualification != worst {
+	if hasProfile && aud.LastQualification != worst && measuredTheInput(states) {
 		aud.LastQualification = worst
 		if err := s.store.PutAuditoriumProfile(aud); err != nil {
 			s.log.Warn(logging.EvProcessUnhealthy,
@@ -381,6 +393,19 @@ func (s *supervisor) recordAudioQualification(aud model.AuditoriumProfile, hasPr
 	// device, not an invented "@rev".
 	s.versions.AudioDeviceCompat = device
 	s.mu.Unlock()
+}
+
+// measuredTheInput reports whether these states say anything about the room's
+// own input. The test tone measures "excellent" by construction, and an input
+// that is unplugged has not been measured at all; neither belongs in the field a
+// tech reads as "how the input measured" (§6.4 step 9).
+func measuredTheInput(states []model.AudioStreamState) bool {
+	for _, st := range states {
+		if !st.DeviceConnected || model.SyntheticDevice(st.InputDeviceID) {
+			return false
+		}
+	}
+	return true
 }
 
 // recordReadiness persists the §10.8 last-good / last-failed readiness check.

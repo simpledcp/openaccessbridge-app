@@ -29,9 +29,9 @@ package web
 // core's other helper clients do (§3.5). CalibrationDriver keeps that
 // substitutable, and tests inject a fake.
 //
-// HONESTY (the whole point of this screen). This appliance image has no ALSA
-// capture source (BLOCKERS B3/B4). openaccessbridge-media therefore refuses to
-// measure a named device, and the only source it can run is the synthetic tone.
+// HONESTY (the whole point of this screen). openaccessbridge-media measures the
+// input that was selected or nothing at all: one it cannot open is reported with
+// the reason and no figures, and the synthetic tone only ever runs as itself.
 // Every figure this file hands the browser carries the provenance that produced
 // it, and saveProfile will not write §10.5's last_qualification from anything but
 // a hardware measurement of the very device being saved. A synthetic verdict
@@ -43,6 +43,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,6 +63,8 @@ type CalibrationDriver interface {
 	Devices() (calibration.DeviceList, error)
 	// Measure starts or refreshes the live calibration run (§6.4 steps 4-6).
 	Measure(calibration.Request) (calibration.Report, error)
+	// Level reads or tries an input's socket and level.
+	Level(calibration.LevelRequest) (calibration.LevelReport, error)
 	// Stop ends the run and releases the input.
 	Stop() (calibration.Report, error)
 }
@@ -79,6 +82,7 @@ func (s *Server) registerCalibrationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/calibration/devices", s.requireAdmin(s.handleCalibrationDevices))
 	mux.HandleFunc("/api/admin/calibration/measure", s.requireAdmin(postOnly(s.handleCalibrationMeasure)))
 	mux.HandleFunc("/api/admin/calibration/meter", s.requireAdmin(s.handleCalibrationMeter))
+	mux.HandleFunc("/api/admin/calibration/level", s.requireAdmin(postOnly(s.handleCalibrationLevel)))
 	mux.HandleFunc("/api/admin/calibration/stop", s.requireAdmin(postOnly(s.handleCalibrationStop)))
 	mux.HandleFunc("/api/admin/calibration/save", s.requireAdmin(postOnly(s.handleCalibrationSave)))
 }
@@ -122,8 +126,8 @@ type CalibrationDevice struct {
 	// name rather than borrowing a device's identity.
 	Synthetic bool `json:"synthetic"`
 	// Measurable reports whether THIS BUILD can open the device and measure it.
-	// False for real hardware here (BLOCKERS B3/B4): it can still be selected and
-	// saved, but the wizard will not pretend to have measured it.
+	// False for every real input on a host without GStreamer's ALSA plugin: it can
+	// still be selected and saved, but the wizard will not pretend to measure it.
 	Measurable bool   `json:"measurable"`
 	Detail     string `json:"detail,omitempty"`
 	// Modes is the §6.5 mapping list per intended use. A mapping the detected
@@ -160,6 +164,11 @@ type CalibrationDevicesResponse struct {
 	// on this build; HardwareDetail says why not.
 	HardwareCapture bool   `json:"hardware_capture"`
 	HardwareDetail  string `json:"hardware_detail,omitempty"`
+	// ModesByChannels is the §6.5 mapping list per intended use for an input of
+	// each width: "1", "2", and "0" for unknown. The page needs it when the
+	// installer picks particular channels of an input, or types an address the
+	// detection does not list; the rule itself stays here.
+	ModesByChannels map[string]map[string][]CalibrationMode `json:"modes_by_channels"`
 	// DefaultAuditoriumID pre-fills the room the profile will be saved under.
 	DefaultAuditoriumID string `json:"default_auditorium_id,omitempty"`
 	// SavedProfile is what this room is currently configured with, so re-opening
@@ -172,6 +181,10 @@ func (s *Server) handleCalibrationDevices(w http.ResponseWriter, r *http.Request
 		Uses:                calibrationUses(),
 		Tiers:               calibrationTiers(),
 		DefaultAuditoriumID: s.cfg.AuditoriumID,
+		ModesByChannels:     map[string]map[string][]CalibrationMode{},
+	}
+	for n := 0; n <= 2; n++ {
+		out.ModesByChannels[strconv.Itoa(n)] = calibrationModes(capture.Device{Channels: n})
 	}
 	if prof, ok := s.storedProfile(s.cfg.AuditoriumID); ok {
 		out.SavedProfile = &prof
@@ -206,17 +219,23 @@ func describeDevice(d capture.Device, synthetic, measurable bool, detail string)
 	out := CalibrationDevice{
 		ID: d.ID, IDKind: string(d.IDKind), Stable: d.Stable || synthetic,
 		FriendlyName: d.FriendlyName, Channels: d.Channels, ChannelsKnown: d.Channels > 0,
-		Synthetic: synthetic, Measurable: measurable, Modes: map[string][]CalibrationMode{},
+		Synthetic: synthetic, Measurable: measurable, Modes: calibrationModes(d),
 	}
 	if !measurable {
 		out.Detail = detail
 	}
+	return out
+}
+
+// calibrationModes is the §6.5 mapping list a device can satisfy, per use.
+func calibrationModes(d capture.Device) map[string][]CalibrationMode {
+	out := map[string][]CalibrationMode{}
 	for _, use := range calibration.Uses() {
 		var modes []CalibrationMode
 		for _, m := range calibration.ModesFor(d, use) {
 			modes = append(modes, CalibrationMode{Value: m.String(), Label: calibration.ModeLabel(m)})
 		}
-		out.Modes[string(use)] = modes
+		out[string(use)] = modes
 	}
 	return out
 }
@@ -281,6 +300,24 @@ func (s *Server) handleCalibrationMeasure(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, s.measureOnce(req, sess))
+}
+
+// handleCalibrationLevel reads the selected input's socket and level, or tries
+// new ones on it. Keeping them is handleCalibrationSave's job.
+func (s *Server) handleCalibrationLevel(w http.ResponseWriter, r *http.Request) {
+	var req calibration.LevelRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, calibration.LevelReport{Error: "malformed input level request"})
+		return
+	}
+	rep, err := s.calibrationDriver().Level(req)
+	if err != nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, calibration.LevelReport{
+			Error: "the media process is not answering, so the input level cannot be read or set",
+		})
+		return
+	}
+	writeJSON(w, rep)
 }
 
 func (s *Server) handleCalibrationStop(w http.ResponseWriter, r *http.Request) {
@@ -488,6 +525,53 @@ func applyPairingHalf(prof *model.AuditoriumProfile, mode mapper.Mode, deviceID 
 	return nil
 }
 
+// keepInputSetting records how the calibrated input is set up, as the sound card
+// reports it NOW: the verdict being saved was measured at that level, so that is
+// the level the room must come back to. Settings of inputs this room no longer
+// uses are dropped.
+func (s *Server) keepInputSetting(prof *model.AuditoriumProfile, req calibration.Request) (note string) {
+	base := func(id string) string {
+		if a, err := capture.ParseAddress(id); err == nil {
+			return a.Base
+		}
+		return ""
+	}
+	inUse := map[string]bool{base(prof.InputDeviceID): len(prof.StreamDevices) == 0}
+	for _, dev := range prof.StreamDevices {
+		inUse[base(dev)] = true
+	}
+	settings := map[string]model.InputSetting{}
+	for id, set := range prof.InputSettings {
+		if inUse[id] {
+			settings[id] = set
+		}
+	}
+	if id := base(req.DeviceID); id != "" {
+		set := settings[id]
+		set.Tier = string(req.Tier.Resolved())
+		rep, err := s.calibrationDriver().Level(calibration.LevelRequest{DeviceID: req.DeviceID})
+		switch {
+		case err != nil || rep.Error != "":
+			note = "The input level could not be read, so it was not saved."
+			if set.Level != nil {
+				note = "The input level could not be read, so the one saved before was kept."
+			}
+		case rep.Level != nil:
+			now := rep.Setting()
+			set.Connector, set.Level, set.LevelUnit = now.Connector, now.Level, now.LevelUnit
+			note = fmt.Sprintf("The input level (%g %s) is saved with this room and is set again after every restart.", *now.Level, now.LevelUnit)
+		default:
+			set.Connector, set.Level, set.LevelUnit = rep.Connector, nil, ""
+		}
+		settings[id] = set
+	}
+	prof.InputSettings = settings
+	if len(settings) == 0 {
+		prof.InputSettings = nil
+	}
+	return note
+}
+
 // pairingNote says what is still missing, so an operator knows the room is not
 // finished. Silence here is how the first version lost the second device.
 func pairingNote(prof model.AuditoriumProfile) string {
@@ -564,6 +648,7 @@ func (s *Server) handleCalibrationSave(w http.ResponseWriter, r *http.Request) {
 		prof.ChannelMapping = req.Mode.String()
 		prof.StreamDevices = nil
 	}
+	levelNote := s.keepInputSetting(&prof, req)
 	out := CalibrationSaveResponse{Qualified: qualified}
 	if qualified {
 		prof.LastQualification = calibration.Judge(sess, rep.Streams).Verdict
@@ -574,6 +659,9 @@ func (s *Server) handleCalibrationSave(w http.ResponseWriter, r *http.Request) {
 		// verdict here is the exact fabrication this lane exists to prevent.
 		prof.LastQualification = ""
 		out.Note = "Settings saved. No verdict was recorded for this input. " + why
+	}
+	if levelNote != "" {
+		out.Note += " " + levelNote
 	}
 	if body.PartOfPairing {
 		out.Note += " " + pairingNote(prof)
@@ -640,6 +728,11 @@ func (s *Server) deviceByID(id string) capture.Device {
 			return capture.Device{ID: id, FriendlyName: list.SyntheticLabel, Channels: 2, Stable: true}
 		}
 	}
+	// Not listed as typed: particular channels of a listed device, or an input
+	// addressed by name (capture.Address).
+	if d, ok := capture.Describe(id, list.Devices); ok {
+		return d
+	}
 	return capture.Device{ID: id}
 }
 
@@ -695,6 +788,9 @@ func (unreachableDriver) Devices() (calibration.DeviceList, error) {
 }
 func (unreachableDriver) Measure(calibration.Request) (calibration.Report, error) {
 	return calibration.Report{}, errNoMediaHelper
+}
+func (unreachableDriver) Level(calibration.LevelRequest) (calibration.LevelReport, error) {
+	return calibration.LevelReport{}, errNoMediaHelper
 }
 func (unreachableDriver) Stop() (calibration.Report, error) {
 	return calibration.Report{}, errNoMediaHelper
@@ -754,6 +850,16 @@ func (d *mediaCalibrationDriver) Measure(req calibration.Request) (calibration.R
 	}
 	var out calibration.Report
 	err = d.request(ipc.Message{Type: ipc.TypeMediaCalibrate, ID: "calibrate", Payload: payload}, &out)
+	return out, err
+}
+
+func (d *mediaCalibrationDriver) Level(req calibration.LevelRequest) (calibration.LevelReport, error) {
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return calibration.LevelReport{}, err
+	}
+	var out calibration.LevelReport
+	err = d.request(ipc.Message{Type: ipc.TypeMediaInputLevel, ID: "input-level", Payload: payload}, &out)
 	return out, err
 }
 

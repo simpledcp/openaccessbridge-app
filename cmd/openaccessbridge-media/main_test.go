@@ -15,7 +15,7 @@ import (
 func newManager(t *testing.T, synthetic bool) *manager {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	m := newManagerFor(ctx, logging.Nop(), encode.Select(), "", synthetic)
+	m := newManagerFor(ctx, logging.Nop(), encode.Select(), noInputs(), "", synthetic)
 	t.Cleanup(func() {
 		m.stopAll()
 		cancel()
@@ -102,8 +102,8 @@ func TestConfigureRefusesAnUnrecognizedMapping(t *testing.T) {
 	}
 }
 
-// TestConfigureRefusesARealDeviceRatherThanFakeIt: there is no ALSA capture
-// source yet (B3/B4). Serving a booth's configured input with a synthetic tone
+// TestConfigureRefusesARealDeviceRatherThanFakeIt: newManager's host cannot open
+// audio inputs. Serving a booth's configured input with a synthetic tone
 // would be a fabricated measurement, so the process refuses and lets core shout.
 //
 // The gate is the PROFILE's device, not the --synthetic flag: with the flag on
@@ -116,25 +116,25 @@ func TestConfigureRefusesARealDeviceRatherThanFakeIt(t *testing.T) {
 		m := newManager(t, synthetic)
 		m.applyDefaultSynthetic()
 		res := m.configure(model.AuditoriumProfile{
-			InputDeviceID: "usb-Focusrite_Scarlett_2i2-00", ChannelMapping: "mono:HI",
+			InputDeviceID: "by-id:usb-Focusrite_Scarlett_2i2-00,0", ChannelMapping: "mono:HI",
 		})
 		if res.OK {
 			t.Fatalf("synthetic=%v: a real capture device must not be served by a synthetic source", synthetic)
 		}
-		if !strings.Contains(res.Error, "B3") {
-			t.Errorf("synthetic=%v: the refusal should name the blocker, got %q", synthetic, res.Error)
+		if !strings.Contains(res.Error, "cannot be opened") {
+			t.Errorf("synthetic=%v: the refusal should say why, got %q", synthetic, res.Error)
 		}
 		// And no stream may end up wearing that device's identity.
 		for _, st := range m.states() {
-			if st.InputDeviceID == "usb-Focusrite_Scarlett_2i2-00" {
+			if st.InputDeviceID == "by-id:usb-Focusrite_Scarlett_2i2-00,0" {
 				t.Errorf("synthetic=%v: a stream is reporting itself as the real device", synthetic)
 			}
 		}
 	}
 }
 
-// TestNoSourceAtAllIsRefused: --synthetic=false leaves this build with no
-// capture.Source whatsoever, so even a device-less profile is refused.
+// TestNoSourceAtAllIsRefused: with --synthetic=false and no input selected there
+// is nothing to serve.
 func TestNoSourceAtAllIsRefused(t *testing.T) {
 	m := newManager(t, false)
 	res := m.configure(model.AuditoriumProfile{ChannelMapping: "mono:HI"})

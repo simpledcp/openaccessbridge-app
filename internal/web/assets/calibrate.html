@@ -25,6 +25,19 @@
       <h2>1. Select the input device</h2>
       <p class="muted">Detected capture inputs, by their stable identifier (§6.1) — never a card index.</p>
       <select id="device"><option value="">loading…</option></select>
+      <p id="custom-row" hidden>
+        <label for="custom-device">Input address</label>
+        <input id="custom-device" placeholder="alsa:default" autocomplete="off" spellcheck="false">
+        <span class="muted">alsa:&lt;ALSA device name&gt; or pulse:&lt;PulseAudio/PipeWire source name&gt;</span>
+      </p>
+      <p>
+        <label for="channels">Channels</label>
+        <input id="channels" placeholder="all" size="6" autocomplete="off" inputmode="numeric">
+        <span class="muted">
+          Leave empty to use the first one or two. On an interface with more inputs, enter the
+          ones this room is wired to: 3, or 3,4 for left and right.
+        </span>
+      </p>
       <p id="device-note" class="muted"></p>
       <p id="device-error" class="loud" hidden></p>
       <h3>Input hardware tier</h3>
@@ -71,6 +84,17 @@
       <span id="meter-state" class="status"></span>
       <p id="meter-error" class="loud" hidden></p>
       <div id="meters"></div>
+      <h3>Input level</h3>
+      <p id="connector-row" hidden>
+        <label for="connector">Socket on the sound card</label>
+        <select id="connector" disabled></select>
+      </p>
+      <p id="level-row" hidden>
+        <label for="level">Level</label>
+        <input id="level" type="range" disabled>
+        <output id="level-value" for="level"></output>
+      </p>
+      <p id="level-note" class="muted">Start the meter to see and set this input's level.</p>
     </li>
 
     <li>
@@ -95,12 +119,19 @@
     <li>
       <h2>9. Save the auditorium input profile</h2>
       <p class="muted">
-        Saves the device, the mapping and your notes (§10.5) so re-opening this room reuses
-        known-good settings. A verdict is recorded only when it was measured on the selected
+        Saves the device, its socket and level, the mapping and your notes (§10.5). The appliance
+        uses them from now on, and sets them again by itself after every restart. A verdict is recorded only when it was measured on the selected
         hardware; otherwise the input is saved UNQUALIFIED and says so.
       </p>
       <input id="auditorium" placeholder="auditorium id (e.g. screen-3)" autocomplete="off">
       <input id="gain-notes" placeholder="gain notes (e.g. attenuator pad inline; isolator fitted)" autocomplete="off">
+      <p>
+        <label>
+          <input id="pairing" type="checkbox">
+          This room has a separate input for each feed, and this is one of them
+        </label>
+        <span class="muted">Save once for hearing assistance, then again for audio description.</span>
+      </p>
       <button id="save">Save profile</button>
       <p id="qualify-note" class="muted"></p>
       <p id="save-note"></p>

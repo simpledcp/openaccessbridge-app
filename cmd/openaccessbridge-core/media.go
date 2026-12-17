@@ -5,10 +5,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simpledcp/openaccessbridge/internal/audio/calibration"
 	"github.com/simpledcp/openaccessbridge/internal/ipc"
 	"github.com/simpledcp/openaccessbridge/internal/logging"
 	"github.com/simpledcp/openaccessbridge/internal/model"
 )
+
+// mediaSettle is how long rebuilt streams get before their verdict is taken as
+// the input's: the wizard's own bar for a measurement (§6.4).
+const mediaSettle = calibration.MinMeasureMS * time.Millisecond
 
 // mediaClient is core's half of the loopback link to openaccessbridge-media (§3.5):
 // it pushes the stored auditorium input profile (§10.5) and polls the per-stream
@@ -32,6 +37,7 @@ type mediaClient struct {
 	// whenever a request fails, so a helper that restarted (and reverted to its
 	// own defaults) is re-configured rather than assumed to remember.
 	configuredKey string
+	configuredAt  time.Time
 	configureErr  string
 	// scope is the media process's OWN account of its ICE gathering, refreshed on
 	// every push. Core does not remember what it sent: a media process that
@@ -58,7 +64,16 @@ func (c *mediaClient) configure(prof model.AuditoriumProfile, ok bool) (reconfig
 	if !ok || prof.ChannelMapping == "" {
 		return false
 	}
-	key := prof.InputDeviceID + "|" + prof.ChannelMapping
+	// The per-stream devices are part of the key: §6.5's two-device rooms differ
+	// from one another only there, and a key without them would leave a swapped
+	// second device unapplied until the media process restarted.
+	// So is each input's level, socket and tier.
+	settings, err := json.Marshal(prof.InputSettings)
+	if err != nil {
+		return false
+	}
+	key := prof.InputDeviceID + "|" + prof.ChannelMapping +
+		"|" + prof.StreamDevices[model.StreamHI] + "|" + prof.StreamDevices[model.StreamVIN] + "|" + string(settings)
 	c.mu.Lock()
 	unchanged := key == c.configuredKey
 	c.mu.Unlock()
@@ -83,7 +98,11 @@ func (c *mediaClient) configure(prof model.AuditoriumProfile, ok bool) (reconfig
 	if !res.OK {
 		// A refusal is loud: the booth's configured input is NOT running, whatever
 		// the previous plan happens to be doing (guardrail #7).
+		repeat := c.configureErr == res.Error
 		c.configureErr, c.configuredKey = res.Error, ""
+		if repeat {
+			return false // offered again every poll; logged once
+		}
 		// A class in the log, the detail in the operator-facing warning: the
 		// helper's reason can quote the stored mapping string, which is operator
 		// input (§9.4).
@@ -92,7 +111,7 @@ func (c *mediaClient) configure(prof model.AuditoriumProfile, ok bool) (reconfig
 			logging.Field("reason", "input_profile_rejected"))
 		return false
 	}
-	c.configureErr, c.configuredKey = "", key
+	c.configureErr, c.configuredKey, c.configuredAt = "", key, time.Now()
 	// The reply's stream list is deliberately NOT adopted as the latest state:
 	// those streams were built microseconds ago and have not qualified anything
 	// yet. The next poll reports a measurement instead of a placeholder.
@@ -101,6 +120,14 @@ func (c *mediaClient) configure(prof model.AuditoriumProfile, ok bool) (reconfig
 		logging.Field("device_id", prof.InputDeviceID),
 		logging.Field("mapping", prof.ChannelMapping))
 	return true
+}
+
+// justConfigured reports whether the streams were rebuilt so recently that what
+// they report describes the restart rather than the booth's signal.
+func (c *mediaClient) justConfigured() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.configuredAt.IsZero() && time.Since(c.configuredAt) < mediaSettle
 }
 
 // applyPatronScope pushes the §9.1 client interface down to the media process,

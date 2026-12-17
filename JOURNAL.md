@@ -2241,3 +2241,19 @@ own checks pass (154), and so do the gate, load and punctuation checks and
 The judge still cannot see an attempt it was not given, whether of step 6
 or of the sweep. It does not measure lag drift, which criterion 2 also asks
 for, when it chooses a thread count. No N100 row was judged.
+
+## Real audio inputs (D48)
+
+Media now opens real inputs. `internal/audio/capture` gained addresses
+(`address.go`), the catalog of what the host has (`catalog.go`), a GStreamer
+reader (`gstreamer.go`) and the hub that shares one input between streams
+(`hub.go`). The wizard can take an address detection does not list, and
+particular channels of an input. D48 records the choices, the faults found on
+the way, what was measured and what was not.
+
+## Input level and socket on the calibration page (D49)
+
+`internal/audio/capture` gained the sound card's controls (`controls.go`), the
+kernel interface to them (`alsactl.go`) and the saved and trial levels the hub
+keeps (`level.go`). The calibration page has a socket picker, a level slider and
+a two-input checkbox, and re-opens a room as it was saved.

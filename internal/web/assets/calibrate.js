@@ -11,16 +11,46 @@
 
   var el = function (id) { return document.getElementById(id); };
   var devices = [];
+  var modesByChannels = {};
+  var CUSTOM = "custom"; // the picker's "other input" entry; no address can equal it
   var stream = null;   // the live EventSource (§6.4 step 5)
   var latest = null;   // the last frame the meter delivered
 
   /* ---- §6.4 steps 1-3: the pickers -------------------------------------- */
 
   function selectedDevice() {
+    var id = el("device").value;
+    if (id === CUSTOM) {
+      var typed = el("custom-device").value.trim();
+      return typed ? { id: typed, custom: true, measurable: true, channels: 0, channels_known: false } : null;
+    }
     for (var i = 0; i < devices.length; i++) {
-      if (devices[i].id === el("device").value) return devices[i];
+      if (devices[i].id === id) return devices[i];
     }
     return null;
+  }
+
+  /* The channel selection as the address carries it: "" or "[3,4]". The server
+   * judges it; this only tidies what was typed. */
+  function channelSuffix() {
+    var d = selectedDevice();
+    var t = el("channels").value.replace(/\s+/g, "");
+    return t && !(d && d.synthetic) ? "[" + t + "]" : "";
+  }
+
+  function deviceAddress() {
+    var d = selectedDevice();
+    return d ? d.id + channelSuffix() : "";
+  }
+
+  /* Put a saved address back into the three fields it came from. */
+  function showAddress(address) {
+    var m = /^(.*)\[([\d, ]+)\]$/.exec(address);
+    var base = m ? m[1] : address;
+    el("channels").value = m ? m[2] : "";
+    var listed = devices.some(function (d) { return d.id === base; });
+    el("device").value = listed ? base : CUSTOM;
+    el("custom-device").value = listed ? "" : base;
   }
 
   function option(value, label) {
@@ -32,6 +62,7 @@
 
   function fillDevices(data) {
     devices = data.devices || [];
+    modesByChannels = data.modes_by_channels || {};
     var sel = el("device");
     sel.innerHTML = "";
     if (!devices.length) {
@@ -40,6 +71,7 @@
     devices.forEach(function (d) {
       sel.appendChild(option(d.id, d.friendly_name || d.id));
     });
+    sel.appendChild(option(CUSTOM, "Other input — enter its address…"));
 
     var uses = el("use");
     uses.innerHTML = "";
@@ -61,22 +93,48 @@
     if (saved) {
       if (saved.auditorium_id) el("auditorium").value = saved.auditorium_id;
       el("gain-notes").value = saved.gain_notes || "";
-      if (saved.input_device_id) sel.value = saved.input_device_id;
+      showSaved(saved);
+      return;
     }
     onDeviceChange();
-    if (saved && saved.channel_mapping) el("mapping").value = saved.channel_mapping;
+  }
+
+  /* Put a saved room back on the page. The mapping list depends on the use, so
+   * the use has to come back first: without it a room saved as "both feeds"
+   * re-opened as HI only, and saving it again would have dropped VI-N. */
+  function showSaved(saved) {
+    var pair = saved.stream_devices || {};
+    var paired = !!(pair["HI"] || pair["VI-N"]);
+    var address = paired ? (pair["HI"] || pair["VI-N"]) : saved.input_device_id;
+    el("pairing").checked = paired;
+    if (address) showAddress(address);
+    if (paired) {
+      el("use").value = pair["HI"] ? "HI" : "VI-N";
+    } else {
+      var byUse = modesByChannels["2"] || {};
+      Object.keys(byUse).forEach(function (use) {
+        if (byUse[use].some(function (m) { return m.value === saved.channel_mapping; })) el("use").value = use;
+      });
+    }
+    var set = (saved.input_settings || {})[(address || "").replace(/\[[\d, ]+\]$/, "")];
+    if (set && set.input_tier) el("tier").value = set.input_tier;
+    onDeviceChange();
+    if (!paired && saved.channel_mapping) el("mapping").value = saved.channel_mapping;
   }
 
   function onDeviceChange() {
     var d = selectedDevice();
+    showLevel(null);
     var note = el("device-note");
+    el("custom-row").hidden = el("device").value !== CUSTOM;
     if (!d) {
-      note.textContent = "No input selected.";
+      note.textContent = el("device").value === CUSTOM ? "Enter the input's address." : "No input selected.";
       fillMappings();
       return;
     }
     var bits = [];
-    bits.push("identifier: " + d.id + (d.stable ? " (stable across reboots)" : " (NOT reboot-stable)"));
+    bits.push("identifier: " + deviceAddress() +
+      (d.custom ? "" : (d.stable ? " (stable across reboots)" : " (NOT reboot-stable)")));
     bits.push(d.channels_known
       ? "channels: " + d.channels
       : "channels: unknown until the device is opened");
@@ -94,7 +152,12 @@
     var use = el("use").value;
     var sel = el("mapping");
     sel.innerHTML = "";
-    var modes = (d && d.modes && d.modes[use]) || [];
+    // Chosen channels are what the mapping gets, whatever the input's own width.
+    var suffix = channelSuffix();
+    var byUse = d && (suffix
+      ? modesByChannels[String(Math.min(2, suffix.split(",").length))]
+      : (d.custom ? modesByChannels["0"] : d.modes));
+    var modes = (byUse && byUse[use]) || [];
     if (!modes.length) {
       sel.appendChild(option("", "no mapping this input can satisfy for that use"));
       el("mapping-note").textContent =
@@ -111,7 +174,7 @@
   /* ---- §6.4 step 5: the live meter -------------------------------------- */
 
   function params() {
-    return "device_id=" + encodeURIComponent(el("device").value) +
+    return "device_id=" + encodeURIComponent(deviceAddress()) +
       "&channel_mapping=" + encodeURIComponent(el("mapping").value) +
       "&use=" + encodeURIComponent(el("use").value) +
       "&input_tier=" + encodeURIComponent(el("tier").value);
@@ -133,7 +196,80 @@
     };
   }
 
+  /* ---- the input's socket and level -------------------------------------- */
+
+  var levelFor = "";      // the address the level controls describe, "" for none
+  var levelBusy = false;  // a request is in flight
+  var levelNext = null;   // the newest change made meanwhile
+
+  function showLevel(address, c) {
+    levelFor = address || "";
+    c = c || {};
+    var on = !!address;
+    var sockets = c.connectors || [];
+    el("connector-row").hidden = !on || !sockets.length;
+    el("level-row").hidden = !on || c.level == null;
+    el("connector").disabled = el("level").disabled = !on;
+    if (!on) {
+      levelNext = null;
+      el("level-note").className = "muted";
+      el("level-note").textContent = "Start the meter to see and set this input's level.";
+      return;
+    }
+    el("connector").innerHTML = "";
+    sockets.forEach(function (k) {
+      el("connector").appendChild(option(k.name, k.name +
+        (k.plugged === true ? " — something is plugged in" : (k.plugged === false ? " — nothing plugged in" : ""))));
+    });
+    el("connector").value = c.connector || "";
+    if (c.level != null) {
+      el("level").min = c.level_min;
+      el("level").max = c.level_max;
+      el("level").step = c.level_step;
+      el("level").value = c.level;
+      showLevelValue(c.level, c.level_unit);
+    }
+    el("level-note").className = c.error ? "loud" : "muted";
+    el("level-note").textContent = c.error || c.detail ||
+      "Aim for the loudest passages to stay clear of the right-hand end, with no CLIPPING shown. " +
+      "Anyone listening hears the change at once. It is kept only if you save the profile in step 9.";
+  }
+
+  function showLevelValue(v, unit) {
+    if (unit) el("level-value").unit = unit;
+    el("level-value").textContent = Number(v).toFixed(1) + " " + (el("level-value").unit || "");
+  }
+
+  /* One request at a time, and only the newest change waits: a slider dragged
+   * across its range must end where it was let go, not where a slow reply says. */
+  function askLevel(address, change) {
+    if (levelBusy) {
+      levelNext = { address: address, change: change };
+      return;
+    }
+    levelBusy = true;
+    var body = { device_id: address };
+    Object.keys(change).forEach(function (k) { body[k] = change[k]; });
+    fetch("/api/admin/calibration/level", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (resp) { return resp.json(); }).catch(function () {
+      return { error: "The appliance did not answer, so the input level is unknown." };
+    }).then(function (c) {
+      levelBusy = false;
+      var next = levelNext;
+      levelNext = null;
+      if (next) {
+        askLevel(next.address, next.change);
+      } else if (stream && address === deviceAddress()) {
+        showLevel(address, c);
+      }
+    });
+  }
+
   function stopStream() {
+    showLevel(null);
     if (stream) { stream.close(); stream = null; }
   }
 
@@ -361,6 +497,12 @@
     el("meter-state").textContent = r.running
       ? "measuring — " + r.measured_ms + " ms" + (r.settled ? "" : " (settling)")
       : "not running";
+    // The meter is live on the selected input: its controls can be offered.
+    var address = deviceAddress();
+    if (r.running && r.source_kind === "hardware" && r.requested_device_id === address &&
+        levelFor !== address && !levelBusy) {
+      askLevel(address, {});
+    }
     var merr = el("meter-error");
     merr.hidden = !r.error;
     merr.textContent = r.error || "";
@@ -376,11 +518,12 @@
   function save() {
     var body = {
       auditorium_id: el("auditorium").value,
-      device_id: el("device").value,
+      device_id: deviceAddress(),
       channel_mapping: el("mapping").value,
       use: el("use").value,
       input_tier: el("tier").value,
-      gain_notes: el("gain-notes").value
+      gain_notes: el("gain-notes").value,
+      part_of_pairing: !!el("pairing").checked
     };
     fetch("/api/admin/calibration/save", {
       method: "POST",
@@ -406,7 +549,16 @@
   /* ---- wiring ----------------------------------------------------------- */
 
   el("device").addEventListener("change", onDeviceChange);
+  el("custom-device").addEventListener("change", onDeviceChange);
+  el("channels").addEventListener("change", onDeviceChange);
   el("use").addEventListener("change", fillMappings);
+  el("connector").addEventListener("change", function () {
+    askLevel(levelFor, { connector: el("connector").value });
+  });
+  el("level").addEventListener("input", function () {
+    showLevelValue(el("level").value);
+    askLevel(levelFor, { level: Number(el("level").value) });
+  });
   el("start").addEventListener("click", start);
   el("stop").addEventListener("click", stop);
   el("save").addEventListener("click", save);
@@ -422,5 +574,9 @@
     });
 
   // Exposed for the page test, which asserts the elements this script needs exist.
-  window.__calibrate = { render: render, latest: function () { return latest; } };
+  window.__calibrate = {
+    render: render, latest: function () { return latest; },
+    fillDevices: fillDevices, deviceAddress: deviceAddress, onDeviceChange: onDeviceChange,
+    showLevel: showLevel
+  };
 })();

@@ -11,13 +11,10 @@ package main
 // capture → qualify chain the show uses, so the wizard's verdict and the
 // dashboard's verdict cannot disagree.
 //
-// WHAT THIS BUILD WILL NOT DO. There is no ALSA capture source in this image
-// (BLOCKERS B3/B4). manager.configure already refuses an auditorium profile that
-// names a real device rather than serving a tone under that device's identity;
-// a calibration run is the same refusal for the same reason, and a stronger one:
-// its whole output is a verdict a booth tech reads as "this is how the booth's
-// input measured". The synthetic stand-in is offered under ITS OWN name so the
-// wizard can be exercised end to end, and every report says which it was.
+// A run measures the input the installer selected or nothing. When that input
+// cannot be opened the report says why and carries no figures, and the synthetic
+// tone is only ever offered under ITS OWN name: the output here is a verdict a
+// booth tech reads as "this is how the booth's input measured".
 
 import (
 	"context"
@@ -67,8 +64,8 @@ type calibrator struct {
 	log     *logging.Logger
 	parent  context.Context
 	backend encode.Backend
-	// synthetic mirrors manager.synthetic: false means this process was started
-	// with no source at all, so there is nothing to measure with.
+	inputs  *capture.Hub
+	// synthetic mirrors manager.synthetic: whether the test tone is on offer.
 	synthetic bool
 
 	req      calibration.Request
@@ -86,7 +83,10 @@ type calibrator struct {
 	order   []model.StreamType
 	streams map[model.StreamType]*pipeline.Stream
 	srcs    []capture.Source
-	cancel  context.CancelFunc
+	// connectedAt is when the selected input started delivering audio; zero
+	// while it does not. What is measured is counted from here.
+	connectedAt time.Time
+	cancel      context.CancelFunc
 }
 
 // handleCalibration dispatches the §6.4 wizard's messages. It is called from
@@ -106,9 +106,65 @@ func (m *manager) handleCalibration(msg ipc.Message) *ipc.Message {
 		return payload(msg, m.cal.measure(req))
 	case ipc.TypeMediaCalibrateStop:
 		return payload(msg, m.cal.stop())
+	case ipc.TypeMediaInputLevel:
+		var req calibration.LevelRequest
+		if err := json.Unmarshal(msg.Payload, &req); err != nil {
+			return payload(msg, calibration.LevelReport{Error: "malformed input level request"})
+		}
+		return payload(msg, m.cal.level(req))
 	default:
 		return nil
 	}
+}
+
+// level reads an input's socket and level, or tries new ones. Trying is allowed
+// only on the input being measured: the meter is how an installer sees what the
+// change did, and the run's end is what undoes a change nobody saved.
+func (c *calibrator) level(req calibration.LevelRequest) calibration.LevelReport {
+	addr, err := capture.ParseAddress(req.DeviceID)
+	if err != nil {
+		// The test tone, or nothing selected: there is no sound card behind it.
+		return calibration.LevelReport{Error: "this is not a sound card input, so it has no level to set"}
+	}
+	var rep calibration.LevelReport
+	if req.Connector == "" && req.Level == nil {
+		rep.Controls, err = c.inputs.Controls(addr)
+	} else {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.running || c.trialBase() != addr.Base {
+			return calibration.LevelReport{Error: "start the meter on this input before changing its level"}
+		}
+		c.lastPoll = time.Now()
+		rep.Controls, err = c.inputs.TrySetting(addr, model.InputSetting{Connector: req.Connector, Level: req.Level})
+		// What was measured so far was measured at the old level.
+		c.connectedAt = time.Time{}
+	}
+	if err != nil {
+		rep.Error = err.Error()
+	}
+	return rep
+}
+
+// trialBase is the input the current selection may have a trial level on.
+func (c *calibrator) trialBase() string {
+	if a, err := capture.ParseAddress(c.req.DeviceID); err == nil {
+		return a.Base
+	}
+	return ""
+}
+
+// endTrialLocked undoes a level that was tried and not saved. Choosing another
+// mapping on the same input is still the same calibration, so it keeps it.
+func (c *calibrator) endTrialLocked(next string) {
+	a, err := capture.ParseAddress(c.req.DeviceID)
+	if err != nil {
+		return
+	}
+	if n, err := capture.ParseAddress(next); err == nil && n.Base == a.Base {
+		return
+	}
+	c.inputs.EndTrial(a)
 }
 
 // deviceList answers the §6.4 step-1 picker. It reports an enumeration FAILURE
@@ -116,22 +172,19 @@ func (m *manager) handleCalibration(msg ipc.Message) *ipc.Message {
 // in" are different facts, and an installer who cannot tell them apart will spend
 // the afternoon re-seating a cable that was never the problem (§6.3).
 func (m *manager) deviceList() calibration.DeviceList {
-	out := calibration.DeviceList{
-		// No ALSA capture source exists in this build, so nothing in this list can
-		// actually be opened here. Saying so once, plainly, is what stops the rest
-		// of the wizard from reading as a measurement of the chosen device.
-		HardwareCapture: false,
-		HardwareDetail: "this appliance image has no ALSA capture source (BLOCKERS B3/B4): an input can be " +
-			"listed, selected and saved into the auditorium profile, but its signal cannot be measured here",
-	}
+	var out calibration.DeviceList
+	out.HardwareCapture, out.HardwareDetail = m.inputs.Available()
 	if m.synthetic {
 		out.SyntheticDeviceID = syntheticStandInID
 		out.SyntheticLabel = syntheticStandInLabel
 	}
-	devs, err := capture.Devices()
+	devs, err := m.inputs.Devices()
 	if err != nil {
 		out.Error = "no audio capture devices could be enumerated on this host"
 		return out
+	}
+	if len(devs) == 0 {
+		out.Error = "no audio input is attached to this host"
 	}
 	calibration.SortDevices(devs)
 	out.Devices = devs
@@ -151,6 +204,7 @@ func (c *calibrator) measure(req calibration.Request) calibration.Report {
 		return c.reportLocked()
 	}
 	c.stopLocked()
+	c.endTrialLocked(req.DeviceID)
 	c.req = req
 	c.started = time.Now()
 
@@ -173,21 +227,7 @@ func (c *calibrator) measure(req calibration.Request) calibration.Report {
 			"\"Hearing assistance (HI) only\" for one and \"Audio description (VI-N) only\" for the other")
 	}
 
-	// --- The two ways a request can name something this build cannot open. Both
-	// are refused with a reason rather than approximated, and the refusal is the
-	// same one manager.configure gives, for the same reason (§10.5). ---
-	if !c.synthetic {
-		return c.refuseLocked("this media process was started with no capture source, so there is nothing to measure")
-	}
-	if !isSyntheticDeviceID(req.DeviceID) {
-		return c.refuseLocked("no capture backend for input device " + req.DeviceID +
-			" in this build (BLOCKERS B3/B4); refusing to measure a synthetic tone and report it as that device")
-	}
-
-	// The mapping decides the shape the input must present (§6.5), and the mapper
-	// is what decides whether a shape can satisfy it — never an assumption here.
-	channels := calibration.RequiredChannels(mode)
-	plan, err := mapper.PlanFor(mode, channels)
+	channels, plan, err := admitInput(c.inputs, c.synthetic, req.DeviceID, mode)
 	if err != nil {
 		return c.refuseLocked(err.Error())
 	}
@@ -201,9 +241,15 @@ func (c *calibrator) measure(req calibration.Request) calibration.Report {
 	c.streams = map[model.StreamType]*pipeline.Stream{}
 	c.order = nil
 	c.srcs = nil
-	c.kind = calibration.SourceSynthetic
-	c.detail = "the synthetic tone source stood in for a booth feed; these figures describe that tone " +
-		"and make no claim about " + describeRequestedDevice(req.DeviceID)
+	c.connectedAt = time.Time{}
+	synthetic := isSyntheticDeviceID(req.DeviceID)
+	if synthetic {
+		c.kind = calibration.SourceSynthetic
+		c.detail = "the synthetic tone source stood in for a booth feed; these figures describe that tone " +
+			"and make no claim about any audio input"
+	} else {
+		c.kind = calibration.SourceHardware
+	}
 	c.deviceID = deviceID
 	c.errText = ""
 	c.lastRefusal = "" // a run that started re-arms the refusal warning
@@ -217,9 +263,17 @@ func (c *calibrator) measure(req calibration.Request) calibration.Report {
 	}
 	for _, sm := range plan.Maps {
 		tone := tones[sm.Stream]
-		src := &capture.SyntheticTone{
+		var src capture.Source = &capture.SyntheticTone{
 			FreqHz: tone[0], Amplitude: tone[1], SampleRate: pipeline.DefaultSampleRate,
 			Channels: channels, FrameSize: 480,
+		}
+		if !synthetic {
+			hs, err := c.inputs.Source(req.DeviceID, channels)
+			if err != nil {
+				c.stopLocked()
+				return c.refuseLocked(err.Error())
+			}
+			src, c.detail = hs, "read from "+hs.Describe()
 		}
 		st := pipeline.NewStream(src, c.backend, pipeline.StreamConfig{
 			DeviceID: deviceID, Stream: sm.Stream, Source: sm.Source,
@@ -244,15 +298,6 @@ func (c *calibrator) measure(req calibration.Request) calibration.Report {
 		logging.Field("mapping", mode.String()),
 		logging.Field("streams", len(c.order)))
 	return c.reportLocked()
-}
-
-// describeRequestedDevice names what a refusal or a stand-in run is NOT a
-// measurement of, without echoing an empty id as if it were a device.
-func describeRequestedDevice(id string) string {
-	if id == "" || isSyntheticDeviceID(id) {
-		return "any audio input"
-	}
-	return "input device " + id
 }
 
 // refuseLocked records a refusal. Nothing runs, nothing is measured, and the
@@ -285,6 +330,7 @@ func (c *calibrator) stop() calibration.Report {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stopLocked()
+	c.endTrialLocked("")
 	return c.reportLocked()
 }
 
@@ -299,6 +345,7 @@ func (c *calibrator) stopLocked() {
 	c.srcs = nil
 	c.streams = nil
 	c.order = nil
+	c.connectedAt = time.Time{}
 	c.running = false
 	c.kind = calibration.SourceNone
 	c.detail = ""
@@ -322,6 +369,7 @@ func (c *calibrator) watchIdle(ctx context.Context) {
 			idle := c.running && time.Since(c.lastPoll) > calibrateIdleTimeout
 			if idle {
 				c.stopLocked()
+				c.endTrialLocked("")
 				c.errText = "the calibration run was released because the live meter stopped being read"
 			}
 			c.mu.Unlock()
@@ -356,7 +404,18 @@ func (c *calibrator) reportLocked() calibration.Report {
 	if !c.running {
 		return rep
 	}
-	elapsed := time.Since(c.started)
+	since := c.started
+	if c.kind == calibration.SourceHardware {
+		if why := c.disconnectedLocked(); why != "" {
+			// Nothing is being measured, so no figures are reported and none can
+			// qualify the input. The run stays up: plug the input in and the
+			// meter starts.
+			rep.SourceKind, rep.SourceDetail, rep.DeviceID, rep.Error = calibration.SourceNone, "", "", why
+			return rep
+		}
+		since = c.connectedAt
+	}
+	elapsed := time.Since(since)
 	rep.MeasuredMS = int(elapsed.Milliseconds())
 	if elapsed < calibrateStartupGrace {
 		// Running, but nothing has been qualified yet: report no streams rather
@@ -369,6 +428,26 @@ func (c *calibrator) reportLocked() calibration.Report {
 		}
 	}
 	return rep
+}
+
+// disconnectedLocked says why the selected input is delivering nothing, or ""
+// while it delivers. It also keeps connectedAt, so that a run which lost its
+// input and got it back starts measuring again from zero.
+func (c *calibrator) disconnectedLocked() string {
+	for _, src := range c.srcs {
+		hr, ok := src.(capture.HealthReporter)
+		if !ok {
+			continue
+		}
+		if h := hr.Health(); !h.Connected {
+			c.connectedAt = time.Time{}
+			return h.Detail
+		}
+	}
+	if c.connectedAt.IsZero() {
+		c.connectedAt = time.Now()
+	}
+	return ""
 }
 
 // payload marshals a reply body onto the request's type and id.

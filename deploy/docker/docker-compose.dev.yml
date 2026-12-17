@@ -31,9 +31,10 @@
 #   - WebRTC audio hands out the container's bridge address as its host
 #     candidate, so it plays only from the Docker host itself (Linux). Captions
 #     work from anything that can reach the patron port.
-#   - No /dev/snd: media serves its synthetic tones (B3). /proc/asound is
-#     unmasked as in the appliance file, so the wizard lists this host's cards
-#     — which media then refuses to open, as it does natively (B3).
+#   - No /dev/snd: media serves its synthetic tones. /proc/asound is unmasked
+#     as in the appliance file, so the wizard lists this host's cards, but they
+#     cannot be opened from here. To use one, take the /dev/snd mount, the
+#     cgroup rule and the audio group from the appliance file's media service.
 
 name: openaccessbridge-dev
 
