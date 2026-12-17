@@ -13,13 +13,30 @@ type Warning struct {
 	Severity string `json:"severity"` // critical | warning
 }
 
+// StaffPortStatus describes the network port staff open the admin pages through.
+type StaffPortStatus struct {
+	// Interface is the configured port; empty when there is none.
+	Interface string `json:"interface,omitempty"`
+	Open      bool   `json:"open"`
+	// URL is what staff type into a browser while Open.
+	URL string `json:"url,omitempty"`
+	// Problem says in plain language why a configured port is not open.
+	Problem string `json:"problem,omitempty"`
+	// Previous is the port in use before a change, kept open until somebody has
+	// signed in through Interface.
+	Previous string `json:"previous,omitempty"`
+}
+
 // Warning codes (§8.3). Each maps to a condition that flips a loud alert.
 const (
-	WarnForwardingEnabled      = "forwarding_enabled"
-	WarnInterfacesBridged      = "interfaces_bridged"
-	WarnFirewallInactive       = "firewall_inactive"
-	WarnAdminOnPatronNet       = "admin_reachable_on_patron_net"
-	WarnDefaultPassword        = "default_password_set"
+	WarnForwardingEnabled = "forwarding_enabled"
+	WarnInterfacesBridged = "interfaces_bridged"
+	WarnFirewallInactive  = "firewall_inactive"
+	WarnAdminOnPatronNet  = "admin_reachable_on_patron_net"
+	WarnDefaultPassword   = "default_password_set"
+	// WarnStaffPortClosed: a staff port is configured and is not open, so the
+	// admin pages can only be reached at the appliance itself (D50).
+	WarnStaffPortClosed        = "staff_port_closed"
 	WarnSSHEnabled             = "ssh_enabled_outside_support"
 	WarnSharedInterface        = "patron_theater_shared_interface"
 	WarnDNSLeak                = "dns_internet_leak_across_interfaces"
@@ -356,6 +373,9 @@ type SystemReadiness struct {
 	// showed only AdminIsolated would say "isolated: yes" about the exact
 	// situation §8.4 wrote the banner for.
 	AdminOnPatronNet Tri `json:"admin_reachable_from_patron,omitempty"`
+
+	// StaffPort is how staff reach this page over the network (D50).
+	StaffPort StaffPortStatus `json:"staff_port"`
 
 	// ServerConnected is §8.2's "Server connected: yes/no". It is derived once,
 	// here, from CaptionLinkState.ServerConnected so the dashboard does not

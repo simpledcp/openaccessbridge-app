@@ -2346,3 +2346,58 @@ them on start, and again after another program moved the level while it ran.
 
 **Not shown.** USB devices: their control names are covered by unit tests only
 (B3).
+
+---
+
+## D50 — Staff open the admin pages through a network port of their own (§8.4, §9.1)
+
+**Context.** The admin pages were on the appliance's loopback only, so reaching
+them took a screen on the box or an SSH tunnel. The owner: end users have no
+terminal. §8.4 already names "a separate wired admin port" as a permitted place
+for them in production. The owner approved a separate staff port with a password.
+
+**Decision.**
+
+1. A third port carries the admin pages on TCP 8443, in every profile. Loopback
+   stays as it was.
+2. The port is the boundary, not the password. The listener is bound to the port
+   with `SO_BINDTODEVICE`, because Linux answers for any of its addresses on every
+   port: listening on the staff address alone would let in a phone that routes
+   that address through the patron port. The ruleset admits 8443 on that port
+   only.
+3. The patron and theater ports are refused, and so is a port that shares an
+   address range with one of them. This is checked again on every posture pass: a
+   cable moved to the patrons' network closes the pages.
+4. It is chosen on the setup page from the ports the machine has, showing which
+   have a cable. `--staff-iface` (`OAB_STAFF_IFACE`) is the installer's default
+   for the first visit.
+5. A wrong choice must not need a terminal to undo. The old port stays open until
+   somebody signs in through the new one, and staff cannot reassign or turn off
+   the port they are connected through.
+6. Ten wrong passwords from one address mean a minute's wait. Changes are accepted
+   only from the appliance's own pages, since a browser sends the saved password
+   with requests other sites make.
+7. Plain HTTP, as on the patron side (D12). A self-signed certificate would greet
+   staff with a full-page warning. The password is therefore readable on the staff
+   network, and the page and the README say to use a wired one.
+
+**Considered and left out.** Serving setup on every port of a new appliance for
+the first half hour would remove the installer's setting, but it would also put an
+unclaimed admin page on the theater's network. IPv6 is not offered: the ruleset
+admits no neighbour discovery, so such an address would never answer.
+
+**Found on the way.** Both shipped systemd units blocked `AF_NETLINK`, so core and
+media could not look up a network port by name. On a native install with the
+patron port set, media would have refused every audio listener and the join QR
+would have lost its address. Both units now allow it. The setup page replaced a
+refusal's explanation after five seconds.
+
+**Shown (dev host, container namespace, 2026-12-16).** `netns-appliance-test.sh`
+has a laptop on the staff port and a phone on the patron network. The laptop gets
+in before and after the ruleset loads. The phone does not, although a control
+shows its packets for the staff address reach the appliance. The pages close when
+the port gains an address on the patrons' network and reopen when it loses it.
+The setup page was driven in a browser through a change of port.
+
+**Not shown.** A real appliance with three ports, a native systemd install of the
+whole, or a cable really being moved.

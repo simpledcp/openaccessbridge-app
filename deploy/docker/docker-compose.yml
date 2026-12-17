@@ -10,7 +10,7 @@
 #   docker compose -f deploy/docker/docker-compose.yml up -d
 #
 # READ deploy/README.md ("Docker") FIRST. The three services run on the HOST
-# network, so the appliance host must be a dedicated two-NIC box whose Docker
+# network, so the appliance host must be a dedicated box (cinema, patron and staff ports) whose Docker
 # daemon runs with deploy/docker/daemon.json (`"bridge": "none"`,
 # `"ip-forward": false`, no Docker iptables): otherwise dockerd creates a
 # bridge device and re-enables IP forwarding, both of which §9.3's verification
@@ -148,11 +148,12 @@ services:
       - openaccessbridge-core
       - --config=/var/lib/openaccessbridge/config.db
       - --patron-bind=0.0.0.0:80
-      # Loopback only: production profiles refuse an admin surface reachable
-      # from the patron network (§8.4). Reach it from the appliance console or
-      # over an SSH tunnel opened BEFORE the ruleset closes new connections —
-      # see deploy/README.md "First boot".
+      # The appliance's own screen. Staff use the staff port below; production
+      # profiles refuse an admin surface reachable from the patron network (§8.4).
       - --admin-bind=127.0.0.1:8443
+      # The network port staff open the admin pages on until one is chosen there
+      # (D50): OAB_STAFF_IFACE=enp3s0 in the environment or in .env.
+      - --staff-iface=${OAB_STAFF_IFACE:-}
       - --socket-dir=/run/openaccessbridge
     user: openaccessbridge
     cap_drop: [ALL]

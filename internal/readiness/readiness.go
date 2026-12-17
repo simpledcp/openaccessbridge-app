@@ -65,6 +65,8 @@ type Deploy struct {
 	// profile's requirement, and Lab and Booth Diagnostic have no such
 	// requirement, so it reads "isolated" in precisely the case §8.4 exists for.
 	AdminOnPatronNet model.Tri
+	// StaffPort is how staff reach the admin pages over the network (D50).
+	StaffPort model.StaffPortStatus
 }
 
 // Clients carries §8.2's connected-client counts and the D11 per-profile cap in
@@ -179,6 +181,7 @@ func Assemble(in Inputs) model.SystemReadiness {
 		DeploymentTitle:   in.Deploy.Title,
 		DeploymentBanner:  deploymentBanner(in.Deploy),
 		AdminOnPatronNet:  in.Deploy.AdminOnPatronNet,
+		StaffPort:         in.Deploy.StaffPort,
 
 		ServerConnected:      model.TriOf(in.Link.ServerConnected()),
 		Timeline:             in.Timeline,
@@ -209,6 +212,12 @@ func Assemble(in Inputs) model.SystemReadiness {
 	warnings = append(warnings, supportWarnings(in.Support)...)
 	warnings = append(warnings, iceScopeWarnings(in.ICEScope)...)
 	warnings = append(warnings, profileRequirementWarnings(in.Deploy, in.Audio)...)
+	if sp := in.Deploy.StaffPort; sp.Problem != "" {
+		warnings = append(warnings, model.Warning{
+			Code: model.WarnStaffPortClosed, Severity: model.SeverityWarning,
+			Message: "Staff cannot open these pages from the booth network. " + sp.Problem,
+		})
+	}
 	r.Warnings = warnings
 	return r
 }

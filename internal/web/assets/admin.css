@@ -107,5 +107,9 @@ dd .note { display: block; font-weight: 400; font-size: 0.8rem; color: var(--mut
 #wizard li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
 input, select, button { font-size: 1rem; padding: 0.45em 0.6em; margin: 0.2rem 0.3rem 0.2rem 0; border-radius: 8px; border: 1px solid #454c59; background: #11141a; color: var(--ink); }
 button { background: #2f6fe4; color: #fff; border: none; cursor: pointer; }
+.ports { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3rem 0.9rem; align-items: center; max-width: 46rem; }
+.ports select { width: 100%; margin: 0; }
+@media (max-width: 34rem) { .ports { grid-template-columns: minmax(0, 1fr); } }
+.warn-text { color: var(--warn); }
 .status { font-weight: 700; margin-left: 0.5rem; }
 pre { white-space: pre-wrap; word-break: break-word; }

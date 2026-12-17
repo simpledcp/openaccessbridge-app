@@ -86,6 +86,8 @@ type supervisor struct {
 
 	media    *mediaClient
 	firewall *firewallClient
+	// staff owns the admin pages' own network port (D50).
+	staff *web.StaffPorts
 
 	// The caption path travels as ONE value, and that is a correction rather
 	// than tidiness.
@@ -111,7 +113,7 @@ type supervisor struct {
 	support *support.Manager
 	// supportChanged carries the manager's open/close signal into the loop, so
 	// the firewall rule is added and removed at the moment the window does,
-	// rather than at the next scheduled posture pass.
+	// rather than at the next scheduled posture pass. The staff port uses it too.
 	supportChanged chan struct{}
 
 	mu sync.Mutex
@@ -174,6 +176,8 @@ func (s *supervisor) pollMedia() {
 func (s *supervisor) reconcile(ctx context.Context) {
 	_ = ctx
 	aud, hasProfile := auditoriumProfile(s.store)
+	// Before the ruleset, which admits whatever ports this leaves open.
+	s.staff.Reconcile()
 
 	// 1. Firewall: derive the ruleset from the stored configuration and have the
 	//    privileged helper install it (§9.1). Incomplete configuration is skipped
@@ -254,6 +258,7 @@ func (s *supervisor) derivedFirewallConfig(theater, client string, aud model.Aud
 	return firewall.ConfigFromInputs(firewall.Inputs{
 		Profile: s.profile, TheaterIface: theater, ClientIface: client,
 		Auditorium: aud, AdminOnClientIface: adminOnClient,
+		StaffIfaces: s.staff.FirewallInterfaces(),
 		// §9.4: nil unless a session is open right now. Egress() re-checks the
 		// deadline, so a window whose time has passed contributes no rule even if
 		// this pass beat the manager's expiry timer to it.
@@ -316,7 +321,9 @@ func (s *supervisor) buildStatus(rep verify.Report) model.SystemReadiness {
 			// process is serving on. verify.Report.AdminIsolated cannot stand in
 			// for it: it answers "does this meet the profile's requirement", and
 			// Lab and Booth Diagnostic impose none.
+			// The staff port cannot make it true: it closes on the patrons' network.
 			AdminOnPatronNet: model.TriOf(web.AdminReachableFromPatron(s.patronBind, s.adminBind)),
+			StaffPort:        s.staff.Status(),
 		},
 		// D27: the media peer's own account of what it offered the last patron.
 		// It is a MEASUREMENT taken in the other process, so core passes it

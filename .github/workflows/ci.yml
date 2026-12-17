@@ -84,7 +84,7 @@ jobs:
         run: make docker-smoke
 
       # The §9.1/§9.3/§3.3 appliance posture, EXECUTED (D46): the helper really
-      # loads the ruleset and zeroes the forwarding knobs, in a two-NIC network
+      # loads the ruleset and zeroes the forwarding knobs, in a three-NIC network
       # namespace of its own. It refuses to run unless it has first proven the
       # namespace is not the runner's own.
       - name: Appliance posture in a network namespace

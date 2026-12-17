@@ -23,6 +23,7 @@ import (
 	"github.com/simpledcp/openaccessbridge/internal/security/support"
 	"github.com/simpledcp/openaccessbridge/internal/security/verify"
 	"github.com/simpledcp/openaccessbridge/internal/sim"
+	"github.com/simpledcp/openaccessbridge/internal/web"
 )
 
 // --- fixtures -------------------------------------------------------------
@@ -139,6 +140,7 @@ func newSupervisorWithFetcher(t *testing.T, store *config.SQLiteStore, dir strin
 
 		supportChanged: make(chan struct{}, 1),
 	}
+	sup.staff = web.NewStaffPorts(web.StaffPortOptions{Store: store, OnChange: sup.signalSupportChange})
 	sup.support = support.New(support.Options{
 		Store:    store,
 		Log:      log,

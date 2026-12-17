@@ -66,7 +66,7 @@ reads (D45).
 
 **Verified live (the appliance POSTURE, 2026-09-02):** `make docker-posture`
 (`deploy/docker/netns-appliance-test.sh`, also a CI job) executes what §9.1/§9.3
-had only ever generated. In a two-NIC container network namespace, the helper
+had only ever generated. In a container network namespace with three ports, the helper
 really loads `table inet openaccessbridge` (input/output `policy drop`, an EMPTY
 forward chain, patron web only on the patron interface, ACSP egress only to the
 allowlisted server on the theater interface), really zeroes all five forwarding
@@ -142,6 +142,7 @@ green.
 | 31 | Project-wide rename to **OpenAccessBridge**: module path, three binaries, systemd units, nftables table, state/runtime paths, env prefix, update-bundle magic, patron cookie and every brand string; GitHub repo now `simpledcp/openaccessbridge-app`. Verified by six adversarial lenses, which found the sweep had rewritten the build host's real directories (D44) | tree-wide, `go.mod`, `cmd/`, `deploy/systemd/` |
 | 32 | **Docker packaging (D45):** one image with all four binaries, the appliance as three containers mirroring the systemd units (host network, helper with exactly `NET_ADMIN`/`NET_RAW`, core/media unprivileged on read-only roots, a root-owned sticky tmpfs runtime volume, config-only volume, `daemon.json` for the host), a laptop/CI stack, a single-container demo, `make docker-build`/`docker-save`/`docker-smoke`, CI build+smoke on every push and GHCR publish on version tags — plus what it surfaced: the shared-runtime-directory contract (`internal/ipc`: leave a provisioned directory alone, create sockets at their final mode, verify before serving), the enumerator's silent empty-`/proc/asound` path, core's exit status on a refused bind, and CI's shallow-clone build number | `deploy/docker/`, `internal/ipc`, `internal/audio/capture`, `cmd/openaccessbridge-core`, `deploy/systemd/`, `Makefile`, `.github/` |
 | 33 | **The appliance posture EXECUTED (D46):** the §9.1 ruleset loaded into a real kernel and the §9.3 pass reading it back, in a two-NIC network namespace standing in for the appliance — plus §8.1's gate refusing and then allowing completion, the zones proven separate by behaviour, and §3.3's watchdog restoring a flipped knob; gated behind a pre-START configuration check, because the watchdog writes the sysctls 30 s after start unprompted | `deploy/docker/netns-appliance-test.sh`, `Makefile`, `.github/` |
+| 34 | **Any OS audio input (D48), set up on the calibration page (D49), and a staff network port for the admin pages (D50):** staff reach setup and the dashboard from a computer on a port of their own; `netns-appliance-test.sh` shows a laptop on it getting in and a phone on the patron network not | `internal/audio/capture`, `internal/netport`, `internal/web/staffport.go` |
 
 ## §6.7 audio delivery — what is real, and what a patron would actually get
 

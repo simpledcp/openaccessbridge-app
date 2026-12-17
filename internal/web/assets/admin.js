@@ -492,6 +492,7 @@
           ? "the patron network is untrusted BYOD — authentication alone is not the boundary (§8.4)"
           : ""),
       ynRow("Admin binding meets profile", s.admin_isolated, true),
+      staffPortRow(s.staff_port || {}),
       ynRow("Default credentials", s.default_credentials_present, false),
       /* §9.3/D37: measured or not. This row used to be derived from a config
        * setting nothing wrote, so an appliance with sshd running reported "SSH
@@ -519,6 +520,14 @@
           ? "outbound-only, time-limited and audited (§9.4) — close it before the show"
           : ""),
     ]);
+  }
+
+  // How staff reach this page over the network (D50).
+  function staffPortRow(p) {
+    if (!p.interface) return row("Staff port", "none", null, "these pages open only on the appliance itself");
+    if (!p.open) return row("Staff port", p.interface + " — closed", STATE_WARN, p.problem || "not open yet");
+    return row("Staff port", p.interface, STATE_OK, p.url +
+      (p.previous ? " — " + p.previous + " also stays open until somebody signs in through " + p.interface : ""));
   }
 
   /* offOnRow renders a Tri whose healthy answer is "no" as Off/ON, colouring ON

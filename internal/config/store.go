@@ -47,15 +47,25 @@ type Store interface {
 	Close() error
 }
 
+// StaffInterfaceNone is the stored answer "no staff port", as opposed to the
+// question not having been asked yet.
+const StaffInterfaceNone = "none"
+
 // Setting keys used across the appliance.
 const (
 	SettingTheaterInterface = "theater_interface"
 	SettingClientInterface  = "client_interface"
-	SettingActiveProfile    = "active_firewall_profile"
-	SettingSetupComplete    = "setup_complete"
-	SettingAdminBindAddr    = "admin_bind_addr"
-	SettingPatronBindAddr   = "patron_bind_addr"
-	SettingSupportMode      = "support_mode"
+	// SettingStaffInterface is the port staff reach the admin pages on (D50).
+	// Unset means the installer's --staff-iface; StaffInterfaceNone means off.
+	SettingStaffInterface = "staff_interface"
+	// SettingStaffInterfacePrevious is the port that stays open until somebody
+	// has signed in through the new one, so a wrong choice locks nobody out.
+	SettingStaffInterfacePrevious = "staff_interface_previous"
+	SettingActiveProfile          = "active_firewall_profile"
+	SettingSetupComplete          = "setup_complete"
+	SettingAdminBindAddr          = "admin_bind_addr"
+	SettingPatronBindAddr         = "patron_bind_addr"
+	SettingSupportMode            = "support_mode"
 	// §9.4 signed offline updates. The trust store holds PUBLIC keys only, as
 	// "<id>:<base64 ed25519 public key>" entries separated by whitespace or
 	// commas — this appliance verifies signatures and can never make one.

@@ -96,7 +96,10 @@ func (s *Server) calibrationSurface() http.Handler {
 	mux := http.NewServeMux()
 	s.registerCalibrationRoutes(mux)
 	mux.Handle("/", s.adminSurface())
-	return securityHeaders(mux)
+	// The browser sends the saved password with every request to this address,
+	// including one a page on some other site makes it send. A booth laptop can be
+	// on the internet as well, so changes are accepted from our own pages only.
+	return http.NewCrossOriginProtection().Handler(securityHeaders(mux))
 }
 
 func (s *Server) serveCalibratePage(w http.ResponseWriter, r *http.Request) {

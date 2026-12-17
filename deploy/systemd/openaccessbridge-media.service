@@ -32,7 +32,9 @@ ProtectSystem=strict
 PrivateTmp=yes
 # Core dumps disabled — a crash dump could carry audio samples (§9.4).
 LimitCORE=0
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_NETLINK is how a process lists its own network ports. Without it the patron
+# port cannot be looked up by name, and neither can the staff port (D50).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=no

@@ -20,10 +20,19 @@
       <span class="status" data-step="credentials"></span>
     </li>
     <li>
-      <h2>2. Assign network interfaces</h2>
-      <p class="muted">Confirm which NIC faces the theater (cinema server) and which faces patrons.</p>
-      <input id="net-theater" placeholder="theater interface (e.g. eth0)">
-      <input id="net-client" placeholder="client interface (e.g. wlan0)">
+      <h2>2. Say what each network port is for</h2>
+      <p class="muted">Not sure which socket is which? Unplug a cable and watch which port below changes to “no cable”.</p>
+      <div class="ports">
+        <label for="net-theater">Cinema server</label>
+        <select id="net-theater"></select>
+        <label for="net-client">Patrons (the Wi‑Fi access point)</label>
+        <select id="net-client"></select>
+        <label for="net-staff">Staff (these admin pages)</label>
+        <select id="net-staff"></select>
+      </div>
+      <p class="muted">Staff can open these pages from a computer on the staff port. Patrons never can.
+        Use a wired staff network: the password is not encrypted on its way to this box.</p>
+      <p id="staff-state" role="status"></p>
       <button id="net-save">Save</button>
       <span class="status" data-step="network"></span>
     </li>

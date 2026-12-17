@@ -1,7 +1,7 @@
 # OpenAccessBridge deployment
 
-OpenAccessBridge ships as **three supervised processes** on a **two-NIC** appliance
-(buildplan §3.5, §4). This directory holds the two ways of running them — the
+OpenAccessBridge ships as **three supervised processes** on an appliance
+with two network ports, or three with a staff port (buildplan §3.5, §4, §8.4). This directory holds the two ways of running them — the
 systemd units (`systemd/`) for a native install and the container packaging
 (`docker/`) — plus the deployment-profile descriptors (`internal/deploy`).
 
@@ -33,7 +33,7 @@ sudo systemctl enable --now openaccessbridge.target
 ```
 
 First boot serves the setup wizard (§8.1): force admin-credential creation,
-identify theater vs client NICs, set the cinema-server allowlist, pick a firewall
+say which network port is for the cinema server, patrons and staff, set the cinema-server allowlist, pick a firewall
 profile, run audio calibration, then run the readiness checks and exit setup.
 Read "First boot" under Docker below before you start — the sequence and its
 consequences are the same for a native install.
@@ -108,7 +108,8 @@ the dev file included, keeps `cap_add: [NET_BIND_SERVICE]` beside `cap_drop: [AL
 
 #### The appliance host
 
-A dedicated two-NIC box that runs OpenAccessBridge and nothing else. Its Docker
+A dedicated box that runs OpenAccessBridge and nothing else, with a network port
+for the cinema server, one for patrons and one for staff. Its Docker
 daemon must run with `deploy/docker/daemon.json`:
 
 ```sh
@@ -130,7 +131,7 @@ bridge-networked containers at all — nothing else may run on it, and no
 `docker network create` either, since each one is another bridge. The three
 appliance containers need none of it.
 
-Give **both NICs static addresses** before starting: the ruleset admits no
+Give **every port a static address** before starting: the ruleset admits no
 DHCP, so a lease that expires after the ruleset is loaded is not renewed.
 
 #### First boot
@@ -142,18 +143,40 @@ docker compose -f deploy/docker/docker-compose.yml ps         # health of all th
 docker compose -f deploy/docker/docker-compose.yml logs -f core
 ```
 
-The admin surface is on `127.0.0.1:8443` **of the host**, as in the unit,
-because production profiles refuse an admin listener reachable from the patron
-network (§8.4). Reach it from the appliance's own console, or from the
-installer's laptop over an SSH tunnel: `ssh -L 8443:127.0.0.1:8443 …` then
-<http://127.0.0.1:8443/admin>. **Open the tunnel before the wizard's network and
-server steps are saved**, and keep it open: from that point core has what it
-needs to apply the ruleset, and the ruleset accepts no *new* inbound
-connections on any port but the patron web ports — an SSH session that already
-exists survives (established traffic is admitted), a new one does not, in any
-profile. Lose it and the remaining path is the console. For the Booth
-Diagnostic profile, which permits admin on the configured admin subnet, change
-`--admin-bind` in the compose file to that NIC's address. The profile chosen in
+**The staff port.** Staff open the admin pages from a computer plugged into a
+third network port, at `http://<that port's address>:8443/admin`. Name the port
+once, while building the box, so the first visit to the setup page needs no
+terminal:
+
+```sh
+# Docker: in the environment, or in a .env file beside the compose file
+OAB_STAFF_IFACE=enp3s0
+# native install: in /etc/default/openaccessbridge
+OAB_STAFF_IFACE=enp3s0
+```
+
+After that it is chosen on the setup page with the other two ports, and the
+dashboard shows the address to type. What to know about it:
+
+- It has to be a port of its own, on a network of its own with its own address
+  range. The patron port and the cinema server port are refused, and so is a port
+  that shares a network with either. If a cable is later moved to the patrons'
+  network, the pages close within about 15 s and reopen when it is moved back.
+- A VLAN on an existing port counts as a port, for a box with only two sockets.
+- Moving it locks nobody out: the old port stays open until somebody has signed
+  in through the new one.
+- It is wired by intent. The pages are plain HTTP, so anyone who can listen in on
+  the staff network can read the password.
+- Until a password is created, whoever is on the staff port can create it. Do
+  that first; the setup page closes by itself after 30 minutes without one, and
+  restarting the appliance reopens it.
+
+Without a staff port the admin pages are only on `127.0.0.1:8443` of the
+appliance itself: its own screen, or an SSH tunnel opened **before** the network
+and server steps are saved, since the ruleset accepts no new SSH connection after
+that. That address always stays open too, for when a staff port is misconfigured.
+
+The profile chosen in
 the wizard takes effect when core next starts:
 `docker compose -f deploy/docker/docker-compose.yml restart core` after setup
 completes. Everything else runs as on the native install (§8.1).

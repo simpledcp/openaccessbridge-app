@@ -104,6 +104,9 @@ type Deps struct {
 	// capture sink, and the handlers say so — an operator who is told the feature
 	// does not exist looks for another way, which is the point of having it.
 	DebugCapture *debugcapture.Manager
+	// StaffPorts serves the admin pages on the staff network port (D50). Nil on a
+	// build without one: the pages are then on AdminBind only.
+	StaffPorts *StaffPorts
 }
 
 // Server owns the patron and admin HTTP servers.
@@ -123,6 +126,7 @@ type Server struct {
 	setup        *SetupManager
 	sessions     *SessionStore
 	patronTmpl   *template.Template
+	signIn       *signInLimiter
 }
 
 // NewServer validates the configuration and builds the patron + admin servers.
@@ -174,6 +178,7 @@ func NewServer(cfg Config, deps Deps) (*Server, error) {
 		patronStatic: http.StripPrefix("/static/", http.FileServer(http.FS(patronStatic))),
 		adminStatic:  http.StripPrefix("/static/", http.FileServer(http.FS(adminStatic))),
 		patronTmpl:   tmpl.Lookup("patron.html"),
+		signIn:       newSignInLimiter(),
 	}
 	if s.patronTmpl == nil {
 		return nil, errors.New("patron page template missing")
@@ -198,6 +203,11 @@ func NewServer(cfg Config, deps Deps) (*Server, error) {
 			Handler:           s.calibrationSurface(),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
+	}
+	if p := deps.StaffPorts; p != nil {
+		p.mu.Lock()
+		p.handler = s.calibrationSurface()
+		p.mu.Unlock()
 	}
 	return s, nil
 }
@@ -311,11 +321,19 @@ func (s *Server) Start(errCh chan<- error) {
 			}
 		}()
 	}
+	if s.deps.StaffPorts != nil {
+		// A staff port that cannot open is a warning on the dashboard, not a
+		// failed start: patrons do not depend on it.
+		s.deps.StaffPorts.Reconcile()
+	}
 }
 
 // Shutdown gracefully stops both servers.
 func (s *Server) Shutdown(ctx context.Context) error {
 	var err error
+	if s.deps.StaffPorts != nil {
+		s.deps.StaffPorts.Close()
+	}
 	if e := s.patron.Shutdown(ctx); e != nil {
 		err = e
 	}

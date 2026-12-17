@@ -186,7 +186,12 @@ func (s *Server) handleSetupCredentials(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleSetupNetwork(w http.ResponseWriter, r *http.Request) {
-	var body struct{ TheaterIface, ClientIface string }
+	var body struct {
+		TheaterIface, ClientIface string
+		// StaffIface is the port staff open these pages through (D50). Absent
+		// leaves it alone; empty turns it off.
+		StaffIface *string
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -197,6 +202,14 @@ func (s *Server) handleSetupNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.TheaterIface == body.ClientIface {
 		http.Error(w, "theater and client interfaces must differ", http.StatusBadRequest)
+		return
+	}
+	if s.deps.StaffPorts != nil {
+		if err := s.deps.StaffPorts.Assign(r, body.TheaterIface, body.ClientIface, body.StaffIface); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, s.setup.State())
 		return
 	}
 	_ = s.deps.Store.PutSetting(config.SettingTheaterInterface, body.TheaterIface)
@@ -338,6 +351,7 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		hasCred, _ := s.deps.Store.HasAnyAdminCredential()
 		if !hasCred {
 			if s.setup == nil || s.setup.Open() {
+				s.deps.StaffPorts.proven(r)
 				next(w, r) // first boot: allow until a credential is created
 				return
 			}
@@ -349,7 +363,17 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		}
 		user, pass, ok := r.BasicAuth()
 		if ok {
-			if cred, found, _ := s.deps.Store.GetAdminCredential(user); found && config.VerifyPassword(cred.PWHash, pass) {
+			if !s.signIn.begin(r) {
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "too many wrong passwords from this computer — wait one minute and try again",
+					http.StatusTooManyRequests)
+				return
+			}
+			cred, found, _ := s.deps.Store.GetAdminCredential(user)
+			correct := found && config.VerifyPassword(cred.PWHash, pass)
+			s.signIn.end(r, correct)
+			if correct {
+				s.deps.StaffPorts.proven(r)
 				next(w, r)
 				return
 			}

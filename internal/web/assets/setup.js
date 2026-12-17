@@ -12,15 +12,19 @@
     var el = document.querySelector('.status[data-step="' + step + '"]');
     if (!el) return;
     el.textContent = (ok ? "✓ " : "✗ ") + (msg || "");
-    el.style.color = ok ? "#0a0" : "#b00020";
+    el.style.color = ok ? "var(--ok)" : "var(--bad)";
   }
+  // A refusal says what to do about it, so it stays up until the next attempt
+  // instead of being replaced by the periodic refresh.
+  var refused = {};
+  function showProgress(step, ok, msg) { if (!refused[step]) setStatus(step, ok, msg); }
   function refresh() {
     fetch("/api/admin/setup/state").then(function (r) { return r.json(); }).then(function (s) {
-      setStatus("credentials", s.has_credentials && !s.has_default_credential, s.has_credentials ? "set" : "not set");
-      setStatus("network", s.network_configured, s.network_configured ? "assigned" : "not assigned");
-      setStatus("server", s.server_configured, s.server_configured ? "configured" : "not configured");
-      setStatus("profile", s.profile_selected, s.profile_selected ? "selected" : "not selected");
-      setStatus("complete", s.complete, s.complete ? "setup complete" : "");
+      showProgress("credentials", s.has_credentials && !s.has_default_credential, s.has_credentials ? "set" : "not set");
+      showProgress("network", s.network_configured, s.network_configured ? "assigned" : "not assigned");
+      showProgress("server", s.server_configured, s.server_configured ? "configured" : "not configured");
+      showProgress("profile", s.profile_selected, s.profile_selected ? "selected" : "not selected");
+      showProgress("complete", s.complete, s.complete ? "setup complete" : "");
       var exp = document.getElementById("expiry");
       if (s.complete) {
         exp.textContent = "Setup is complete. Setup mode is closed.";
@@ -33,6 +37,7 @@
   }
   function handle(promise, step) {
     promise.then(function (r) {
+      refused[step] = !r.ok;
       if (r.ok) { setStatus(step, true, "saved"); refresh(); }
       else { r.text().then(function (t) { setStatus(step, false, t); }); }
     }).catch(function () { setStatus(step, false, "error"); });
@@ -44,11 +49,81 @@
       password: document.getElementById("cred-pass").value,
     }), "credentials");
   });
+  // --- step 2: the network ports ---
+  var PICKERS = { theater: "net-theater", client: "net-client", staff: "net-staff" };
+  // Once somebody changes a picker, the 5 s refresh may update the wording of its
+  // entries but not its choice.
+  var touched = false;
+
+  function portLabel(p, via) {
+    var facts = [p.wireless ? "Wi‑Fi" : "", p.connected ? "connected" : (p.wireless ? "not joined" : "no cable"),
+      (p.addresses || []).map(function (a) { return a.split("/")[0]; }).join(", ") || "no address",
+      p.name === via ? "you are using this one" : ""];
+    return p.name + " — " + facts.filter(Boolean).join(", ");
+  }
+  function fillPicker(id, ports, chosen, via, none) {
+    var sel = document.getElementById(id);
+    if (document.activeElement === sel) return; // do not rebuild an open list
+    var keep = touched ? sel.value : (chosen || "");
+    sel.textContent = "";
+    sel.add(new Option(none, ""));
+    ports.forEach(function (p) { sel.add(new Option(portLabel(p, via), p.name)); });
+    if (keep && !ports.some(function (p) { return p.name === keep; })) {
+      sel.add(new Option(keep + " — not present", keep));
+    }
+    sel.value = keep;
+  }
+  function showStaffPort(d) {
+    var st = d.staff_port, el = document.getElementById("staff-state");
+    el.className = "";
+    el.textContent = "";
+    if (!st.interface) {
+      el.className = "warn-text";
+      el.textContent = "No staff port is set, so these pages open only on the appliance itself.";
+      return;
+    }
+    if (st.problem) {
+      el.className = "warn-text";
+      el.textContent = st.problem;
+    } else if (st.open) {
+      el.append("Staff address: ");
+      var a = document.createElement("a");
+      a.href = st.url;
+      a.textContent = st.url;
+      el.append(a);
+      if (d.via && d.via !== st.interface) {
+        el.append(". Move your cable to " + st.interface + " and sign in there. " +
+          d.via + " keeps working until you have.");
+      }
+    }
+    if (st.previous && st.previous !== d.via) {
+      el.append(" " + st.previous + " also stays open until somebody signs in through " + st.interface + ".");
+    }
+  }
+  function refreshPorts() {
+    fetch("/api/admin/setup/ports").then(function (r) {
+      if (!r.ok) throw new Error();
+      return r.json();
+    }).then(function (d) {
+      fillPicker(PICKERS.theater, d.ports, d.theater, d.via, "choose a port");
+      fillPicker(PICKERS.client, d.ports, d.client, d.via, "choose a port");
+      fillPicker(PICKERS.staff, d.ports, d.staff, d.via, "none — only on the appliance itself");
+      showStaffPort(d);
+    }).catch(function () {
+      document.getElementById("staff-state").textContent = "The network ports could not be read.";
+    });
+  }
+  Object.keys(PICKERS).forEach(function (k) {
+    document.getElementById(PICKERS[k]).addEventListener("change", function () { touched = true; });
+  });
   document.getElementById("net-save").addEventListener("click", function () {
-    handle(post("/api/admin/setup/network", {
+    var saving = post("/api/admin/setup/network", {
       theaterIface: document.getElementById("net-theater").value,
       clientIface: document.getElementById("net-client").value,
-    }), "network");
+      staffIface: document.getElementById("net-staff").value,
+    });
+    handle(saving, "network");
+    saving.then(function (r) { if (r.ok) { touched = false; refreshPorts(); } }, function () {});
   });
   document.getElementById("srv-save").addEventListener("click", function () {
     handle(post("/api/admin/setup/server", {
@@ -69,6 +144,7 @@
   });
   document.getElementById("finish").addEventListener("click", function () {
     post("/api/admin/setup/complete", {}).then(function (r) {
+      refused.complete = !r.ok;
       if (r.ok) { setStatus("complete", true, "setup complete"); document.getElementById("result").textContent = "Setup complete. You may now serve patrons."; }
       else { r.text().then(function (t) { setStatus("complete", false, t); }); }
       refresh();
@@ -76,5 +152,7 @@
   });
 
   refresh();
+  refreshPorts();
   setInterval(refresh, 5000);
+  setInterval(refreshPorts, 5000);
 })();

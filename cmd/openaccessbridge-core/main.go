@@ -41,6 +41,7 @@ func main() {
 		configPath = flag.String("config", defaultConfigPath(), "SQLite config database path (configuration only — never content)")
 		patronBind = flag.String("patron-bind", "0.0.0.0:8080", "patron web bind address")
 		adminBind  = flag.String("admin-bind", "127.0.0.1:8090", "admin web bind address (isolated in production profiles)")
+		staffIface = flag.String("staff-iface", "", "network port staff open the admin pages on until one is chosen on the setup page (empty: none)")
 		auditorium = flag.String("auditorium", "Auditorium 1", "auditorium identity shown to patrons")
 		socketDir  = flag.String("socket-dir", ipc.DefaultSocketDir(), "loopback socket directory for the media/firewall helpers")
 		demo       = flag.Bool("demo", true, "run a self-advancing in-process ACSP demo (no real server) driving the caption path")
@@ -126,6 +127,9 @@ func main() {
 		Endpoint: func() support.Endpoint { return supportEndpoint(store) },
 		OnChange: sup.signalSupportChange,
 	})
+	sup.staff = web.NewStaffPorts(web.StaffPortOptions{
+		Store: store, Log: log, Default: *staffIface, OnChange: sup.signalSupportChange,
+	})
 	// Install-time verification and the firewall apply happen BEFORE the surfaces
 	// come up, so the dashboard's first answer is a measurement rather than a
 	// zero value (§9.3 "at install and periodically at runtime").
@@ -171,6 +175,7 @@ func main() {
 		// that makes its use reviewable.
 		Support:      sup.support,
 		DebugCapture: sup.debugCapture,
+		StaffPorts:   sup.staff,
 		SupportTrail: store.RecentSupportSessions,
 		// §9.4: verify-only on this image (no A/B slots, BLOCKERS B8).
 		Update: newUpdateService(store, log),

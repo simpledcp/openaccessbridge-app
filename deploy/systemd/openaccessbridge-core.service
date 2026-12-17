@@ -19,7 +19,12 @@ Group=openaccessbridge
 ExecStart=/usr/local/bin/openaccessbridge-core \
     --config=/var/lib/openaccessbridge/config.db \
     --patron-bind=0.0.0.0:80 \
-    --admin-bind=127.0.0.1:8443
+    --admin-bind=127.0.0.1:8443 \
+    --staff-iface=${OAB_STAFF_IFACE}
+# The port staff open the admin pages on until one is chosen there (D50):
+# OAB_STAFF_IFACE=enp3s0 in this file. Without it, only this machine can.
+Environment=OAB_STAFF_IFACE=
+EnvironmentFile=-/etc/default/openaccessbridge
 Restart=on-failure
 RestartSec=2
 
@@ -49,7 +54,9 @@ ProtectSystem=strict
 PrivateTmp=yes
 # Core dumps disabled — a crash dump could carry caption text (§9.4).
 LimitCORE=0
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_NETLINK is how a process lists its own network ports. Without it the patron
+# port cannot be looked up by name, and neither can the staff port (D50).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 LockPersonality=yes
 

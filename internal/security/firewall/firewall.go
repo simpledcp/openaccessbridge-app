@@ -53,6 +53,11 @@ type Config struct {
 	AdminOnClientIface bool
 	// AdminPort is the admin/setup UI port; defaults to DefaultAdminPort when zero.
 	AdminPort int
+	// StaffIfaces are the ports staff reach the admin surface on (§8.4 "a separate
+	// wired admin port", D50). They are neither zone: a name that is also the
+	// theater or the client interface is refused, in every profile. Normally one;
+	// two while the staff port is being moved and the new one is not proven yet.
+	StaffIfaces []string
 	// SupportEgress is the §9.4 support window, present only while a support
 	// session is open. Nil means no window, which is the default and the state
 	// the appliance spends its life in.
@@ -150,6 +155,12 @@ func Generate(cfg Config) (string, error) {
 	if adminAllowed(cfg) {
 		fmt.Fprintf(&b, "    iif %q tcp dport %d accept    # admin/setup UI (non-production profile)\n",
 			cfg.ClientIface, adminPort(cfg))
+	}
+	for _, name := range cfg.StaffIfaces {
+		// iifname, not iif: iif is resolved when the ruleset loads, so a staff
+		// adapter that is unplugged would make nft reject the WHOLE ruleset and
+		// leave the appliance with no firewall at all.
+		fmt.Fprintf(&b, "    iifname %q tcp dport %d accept    # staff admin port\n", name, adminPort(cfg))
 	}
 	if cfg.Initiation == model.ServerInitiated {
 		// Variant B: the media block opens the connection to our local listener;
@@ -280,6 +291,17 @@ func validate(cfg Config) (allowlist, error) {
 	}
 	if err := validIface(cfg.ClientIface); err != nil {
 		return none, fmt.Errorf("firewall: ClientIface %w", err)
+	}
+	for _, name := range cfg.StaffIfaces {
+		if err := validIface(name); err != nil {
+			return none, fmt.Errorf("firewall: staff port %w", err)
+		}
+		if name == cfg.ClientIface || name == cfg.TheaterIface {
+			return none, fmt.Errorf("firewall: the staff port %q is also the patron or theater interface; admin needs a port of its own", name)
+		}
+	}
+	if len(cfg.StaffIfaces) > 0 && !validPort(adminPort(cfg)) {
+		return none, fmt.Errorf("firewall: invalid admin port %d", adminPort(cfg))
 	}
 	// §9.4's support window is validated to the same standard as everything else
 	// that reaches the root-applied ruleset. A partially configured window is

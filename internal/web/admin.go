@@ -23,6 +23,9 @@ func (s *Server) adminMux() http.Handler {
 		mux.HandleFunc("/api/admin/setup/state", s.requireAdmin(s.handleSetupState))
 		mux.HandleFunc("/api/admin/setup/credentials", s.requireAdmin(postOnly(s.handleSetupCredentials)))
 		mux.HandleFunc("/api/admin/setup/network", s.requireAdmin(postOnly(s.handleSetupNetwork)))
+		if s.deps.StaffPorts != nil {
+			mux.HandleFunc("/api/admin/setup/ports", s.requireAdmin(s.handleNetworkPorts))
+		}
 		mux.HandleFunc("/api/admin/setup/server", s.requireAdmin(postOnly(s.handleSetupServer)))
 		mux.HandleFunc("/api/admin/setup/profile", s.requireAdmin(postOnly(s.handleSetupProfile)))
 		mux.HandleFunc("/api/admin/setup/complete", s.requireAdmin(postOnly(s.handleSetupComplete)))

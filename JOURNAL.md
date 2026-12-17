@@ -2257,3 +2257,13 @@ the way, what was measured and what was not.
 kernel interface to them (`alsactl.go`) and the saved and trial levels the hub
 keeps (`level.go`). The calibration page has a socket picker, a level slider and
 a two-input checkbox, and re-opens a room as it was saved.
+
+## Staff port (D50)
+
+`internal/netport` lists the machine's network ports and listens on exactly one
+of them. `internal/web/staffport.go` opens, closes and moves the staff listener,
+`signin.go` limits wrong passwords, and the setup page picks all three ports from
+a list. `netns-appliance-test.sh` now has a third network and two outsiders.
+
+The first push of this batch also failed CI on an older fault: `patron-loadgen`
+wrote its progress from two goroutines at once.

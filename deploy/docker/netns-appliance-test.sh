@@ -10,8 +10,8 @@
 # posture is really MEASURED back off the kernel, the §3.3 watchdog really
 # re-asserts — have never been executed anywhere.
 #
-# This script executes them, in a container network namespace that has two
-# interfaces of its own. The three processes run in three containers sharing
+# This script executes them, in a container network namespace that has three
+# interfaces of its own (theater, patron, and the staff port of D50). The three processes run in three containers sharing
 # ONE namespace, exactly as they share the host's on an appliance; the helper
 # gets the capability set deploy/docker/docker-compose.yml ships; and the
 # ruleset it loads is loaded by a real `nft -f` into a real kernel table, then
@@ -41,8 +41,13 @@ set -euo pipefail
 IMAGE="${OPENACCESSBRIDGE_IMAGE:-ghcr.io/simpledcp/openaccessbridge:latest}"
 THEATER_NET=oab-theater-test
 PATRON_NET=oab-patron-test
+STAFF_NET=oab-staff-test
 THEATER_SUBNET="${OAB_THEATER_SUBNET:-10.77.10.0/24}"
 PATRON_SUBNET="${OAB_PATRON_SUBNET:-10.77.20.0/24}"
+STAFF_SUBNET="${OAB_STAFF_SUBNET:-10.77.30.0/24}"
+# The two outsiders: a laptop on the staff port, and a phone on the patron
+# network. Only `ip` and `wget` are needed of them.
+CLIENT_IMAGE="${OAB_CLIENT_IMAGE:-busybox:latest}"
 # The cinema server the appliance is told to expect: an address on the theater
 # network that nothing answers at. The ruleset's shape is what is under test,
 # not a conversation with a server (BLOCKER B1).
@@ -104,7 +109,7 @@ print(json.dumps(d))' "$1"; }
 cleanup() {
   docker rm -f "$CORE" "$MEDIA" "$FW" >/dev/null 2>&1 || true
   docker volume rm -f "$RUN_VOL" "$STATE_VOL" >/dev/null 2>&1 || true
-  docker network rm "$THEATER_NET" "$PATRON_NET" >/dev/null 2>&1 || true
+  docker network rm "$THEATER_NET" "$PATRON_NET" "$STAFF_NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -148,24 +153,26 @@ preflight() {
   # routing tables — Tailscale keeps its peer routes in a policy table that
   # `ip route show` alone does not list.
   local s
-  for s in "$THEATER_SUBNET" "$PATRON_SUBNET"; do
+  for s in "$THEATER_SUBNET" "$PATRON_SUBNET" "$STAFF_SUBNET"; do
     if command -v ip >/dev/null && ip -4 route show table all 2>/dev/null | awk '{print $1}' | grep -qx "$s"; then
-      die "subnet $s already exists in this host's routing — choose another with OAB_THEATER_SUBNET/OAB_PATRON_SUBNET"
+      die "subnet $s already exists in this host's routing — choose another with OAB_THEATER_SUBNET/OAB_PATRON_SUBNET/OAB_STAFF_SUBNET"
     fi
   done
-  pass "test subnets $THEATER_SUBNET and $PATRON_SUBNET collide with no host route"
+  pass "test subnets $THEATER_SUBNET, $PATRON_SUBNET and $STAFF_SUBNET collide with no host route"
 }
 
 # ---------------------------------------------------------------------------
-# topology — two networks, three containers, one namespace.
+# topology — three networks, three containers, one namespace.
 # ---------------------------------------------------------------------------
-THEATER_IFACE=""; PATRON_IFACE=""; PATRON_IP=""
+THEATER_IFACE=""; PATRON_IFACE=""; STAFF_IFACE=""; PATRON_IP=""; STAFF_IP=""
 topology() {
-  step "Topology: two networks, three containers, one namespace"
+  step "Topology: three networks, three containers, one namespace"
   docker network create --subnet "$THEATER_SUBNET" "$THEATER_NET" >/dev/null
   docker network create --subnet "$PATRON_SUBNET" "$PATRON_NET" >/dev/null
+  # --internal: no gateway, so it cannot become the namespace's default route.
+  docker network create --internal --subnet "$STAFF_SUBNET" "$STAFF_NET" >/dev/null
 
-  # The helper holds the namespace and is attached to both networks; the other
+  # The helper holds the namespace and is attached to all three networks; the other
   # two join it. On an appliance all three share the host's namespace, and the
   # helper is likewise the one that acts on it.
   #
@@ -182,6 +189,7 @@ topology() {
     --read-only --tmpfs /tmp -v "$RUN_VOL":/run/openaccessbridge "$IMAGE" \
     openaccessbridge-firewall --socket-dir=/run/openaccessbridge --allow-apply >/dev/null
   docker network connect "$PATRON_NET" "$FW"
+  docker network connect "$STAFF_NET" "$FW"
 
   local mode nets
   mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$FW")"
@@ -189,13 +197,28 @@ topology() {
     host|default|none|container:*|"") die "the helper's network mode is '$mode' — refusing to start a privileged applier" ;;
   esac
   nets="$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$FW" | grep -v '^$' | sort | tr '\n' ' ')"
-  [ "$nets" = "$PATRON_NET $THEATER_NET " ] || die "the helper is attached to [$nets], want exactly the two test networks"
+  [ "$nets" = "$PATRON_NET $STAFF_NET $THEATER_NET " ] || die "the helper is attached to [$nets], want exactly the three test networks"
   local shares
   shares="$(docker inspect -f '{{.HostConfig.PidMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.Privileged}}' "$FW")"
   case "$shares" in *host*|*true*) die "the helper shares a host namespace or is privileged ($shares)" ;; esac
   pass "pre-start gate: network mode '$mode', networks [$nets], no host namespaces, not privileged"
 
   docker start "$FW" >/dev/null
+
+  # Which interface is which is resolved from the kernel's own view — the MAC
+  # Docker assigned on each network, matched against /sys/class/net — never
+  # from an assumption about eth0/eth1 ordering.
+  local tmac pmac smac
+  tmac="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$THEATER_NET\").MacAddress}}")"
+  pmac="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$PATRON_NET\").MacAddress}}")"
+  smac="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$STAFF_NET\").MacAddress}}")"
+  STAFF_IP="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$STAFF_NET\").IPAddress}}")"
+  PATRON_IP="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$PATRON_NET\").IPAddress}}")"
+  THEATER_IFACE="$(docker exec "$FW" sh -c "grep -l '^$tmac\$' /sys/class/net/*/address | head -1 | cut -d/ -f5")"
+  PATRON_IFACE="$(docker exec "$FW" sh -c "grep -l '^$pmac\$' /sys/class/net/*/address | head -1 | cut -d/ -f5")"
+  STAFF_IFACE="$(docker exec "$FW" sh -c "grep -l '^$smac\$' /sys/class/net/*/address | head -1 | cut -d/ -f5")"
+  [ -n "$THEATER_IFACE" ] && [ -n "$PATRON_IFACE" ] && [ -n "$STAFF_IFACE" ] || die "could not resolve the three interfaces"
+  pass "theater=$THEATER_IFACE patron=$PATRON_IFACE ($PATRON_IP) staff=$STAFF_IFACE ($STAFF_IP)"
 
   docker run -d --name "$MEDIA" --network "container:$FW" --user openaccessbridge \
     --cap-drop ALL --security-opt no-new-privileges:true --security-opt systempaths=unconfined \
@@ -209,20 +232,8 @@ topology() {
     --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \
     --read-only --tmpfs /tmp -v "$RUN_VOL":/run/openaccessbridge -v "$STATE_VOL":/var/lib/openaccessbridge "$IMAGE" \
     openaccessbridge-core --config=/var/lib/openaccessbridge/config.db \
-    --patron-bind=0.0.0.0:80 --admin-bind=127.0.0.1:8443 \
+    --patron-bind=0.0.0.0:80 --admin-bind=127.0.0.1:8443 --staff-iface="$STAFF_IFACE" \
     --socket-dir=/run/openaccessbridge --demo=false >/dev/null
-
-  # Which interface is which is resolved from the kernel's own view — the MAC
-  # Docker assigned on each network, matched against /sys/class/net — never
-  # from an assumption about eth0/eth1 ordering.
-  local tmac pmac
-  tmac="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$THEATER_NET\").MacAddress}}")"
-  pmac="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$PATRON_NET\").MacAddress}}")"
-  PATRON_IP="$(docker inspect "$FW" --format "{{(index .NetworkSettings.Networks \"$PATRON_NET\").IPAddress}}")"
-  THEATER_IFACE="$(docker exec "$FW" sh -c "grep -l '^$tmac\$' /sys/class/net/*/address | head -1 | cut -d/ -f5")"
-  PATRON_IFACE="$(docker exec "$FW" sh -c "grep -l '^$pmac\$' /sys/class/net/*/address | head -1 | cut -d/ -f5")"
-  [ -n "$THEATER_IFACE" ] && [ -n "$PATRON_IFACE" ] || die "could not resolve the two interfaces"
-  pass "theater=$THEATER_IFACE patron=$PATRON_IFACE (patron address $PATRON_IP)"
 
   local ns_fw ns_media ns_core
   ns_fw="$(docker exec "$FW" readlink /proc/self/ns/net)"
@@ -240,7 +251,7 @@ topology() {
   # the MAC-resolved names, so this check does not reintroduce the positional
   # assumption the rest of the script refuses to make.
   local c devs want bridged
-  want="$(printf '%s\n' lo "$THEATER_IFACE" "$PATRON_IFACE" | sort | tr '\n' ' ')"
+  want="$(printf '%s\n' lo "$THEATER_IFACE" "$PATRON_IFACE" "$STAFF_IFACE" | sort | tr '\n' ' ')"
   for c in "$FW" "$CORE"; do
     devs="$(docker exec "$c" sh -c 'ls /sys/class/net' | sort | tr '\n' ' ')"
     [ "$devs" = "$want" ] || die "$c sees netdevs [$devs], want [$want] — /sys is not namespace-scoped here"
@@ -258,6 +269,71 @@ topology() {
   done
   [ "$(api_open GET /healthz | cut -d' ' -f1)" = 200 ] || die "the admin surface never came up"
   pass "admin surface answering inside the namespace"
+}
+
+# ---------------------------------------------------------------------------
+# the staff port (§8.4, D50), from the outside.
+#
+# The phone does what a patron who knows the trick would do: it sends packets for
+# the STAFF address to the appliance's patron port. Linux accepts those, since it
+# answers for any of its addresses on every port, so listening on the staff
+# address alone would let the phone in.
+# ---------------------------------------------------------------------------
+# from NET IP PORT — "open" when GET /healthz at IP:PORT answers on that network.
+from() {
+  local net="$1" ip="$2" port="$3" route=""
+  [ "$net" = "$PATRON_NET" ] && [ "$ip" = "$STAFF_IP" ] && route="ip route add $STAFF_IP/32 via $PATRON_IP &&"
+  docker run --rm --network "$net" --cap-drop ALL --cap-add NET_ADMIN "$CLIENT_IMAGE" \
+    sh -c "$route wget -q -T 4 -O - http://$ip:$port/healthz" >/dev/null 2>&1 && echo open || echo closed
+}
+
+staff_before_the_firewall() {
+  step "Staff port, before any ruleset exists: the listener alone keeps patrons out"
+  docker exec "$FW" nft list table inet openaccessbridge >/dev/null 2>&1 && die "a ruleset is already loaded"
+  [ "$(from "$STAFF_NET" "$STAFF_IP" 8443)" = open ] \
+    && pass "a laptop on the staff port opens the setup pages on the first boot ($STAFF_IP:8443)" \
+    || fail "the setup pages do not answer on the staff port"
+  # The control. The patron page listens on every address, so the phone reaching
+  # it at the STAFF address proves its packets get that far; without this the
+  # next answer would mean nothing.
+  [ "$(from "$PATRON_NET" "$STAFF_IP" 80)" = open ] \
+    && pass "control: a phone's packets for the staff address do reach the appliance" \
+    || fail "control: the phone's packets never reached the appliance, so the next check proves nothing"
+  [ "$(from "$PATRON_NET" "$STAFF_IP" 8443)" = closed ] \
+    && pass "…and the admin pages still do not answer them" \
+    || fail "a phone on the patron network opened the admin pages"
+  [ "$(from "$PATRON_NET" "$PATRON_IP" 8443)" = closed ] \
+    && pass "nothing answers on the admin port at the patron address" || fail "admin answers at the patron address"
+}
+
+staff_behind_the_firewall() {
+  step "Staff port, with the ruleset loaded"
+  local rs; rs="$(docker exec "$FW" nft list table inet openaccessbridge)"
+  [ "$(grep -c 'dport 8443' <<<"$rs")" = 1 ] && grep -q "iifname \"$STAFF_IFACE\" tcp dport 8443 accept" <<<"$rs" \
+    && pass "the admin port is admitted on the staff port and nowhere else" || fail "staff rule missing/wrong"
+  [ "$(from "$STAFF_NET" "$STAFF_IP" 8443)" = open ] && pass "the laptop still gets in" || fail "the laptop is locked out"
+  [ "$(from "$PATRON_NET" "$STAFF_IP" 8443)" = closed ] && pass "the phone does not" || fail "the phone gets in"
+  [ "$(from "$THEATER_NET" "$STAFF_IP" 8443)" = closed ] && pass "nor does the theater network" || fail "the theater network gets in"
+  [ "$(from "$STAFF_NET" "$STAFF_IP" 80)" = closed ] && pass "the patron page is not served on the staff port" || fail "the patron page answers on the staff port"
+  local sp; sp="$(status_json | jq_field staff_port)"
+  case "$sp" in *'"open": true'*"http://$STAFF_IP:8443/admin"*) pass "the dashboard shows the address to type" ;;
+    *) fail "dashboard staff_port: $sp" ;; esac
+
+  # The cable moved to the patrons' switch. Docker cannot replug it, so the port
+  # is given an address there, which is what it would have.
+  docker run --rm --network "container:$FW" --cap-drop ALL --cap-add NET_ADMIN "$CLIENT_IMAGE" \
+    ip addr add "${PATRON_SUBNET%.*}.250/24" dev "$STAFF_IFACE" noprefixroute 2>/dev/null \
+    || docker run --rm --network "container:$FW" --cap-drop ALL --cap-add NET_ADMIN "$CLIENT_IMAGE" \
+         ip addr add "${PATRON_SUBNET%.*}.250/24" dev "$STAFF_IFACE"
+  local i got=open
+  for i in $(seq 1 25); do got="$(from "$STAFF_NET" "$STAFF_IP" 8443)"; [ "$got" = closed ] && break; sleep 1; done
+  [ "$got" = closed ] && pass "on the patrons' network the admin pages close by themselves (${i} polls)" \
+                      || fail "the admin pages stayed open on the patrons' network"
+  status_json | grep -q '"staff_port_closed"' && pass "…and the dashboard says so" || fail "no staff_port_closed warning"
+  docker run --rm --network "container:$FW" --cap-drop ALL --cap-add NET_ADMIN "$CLIENT_IMAGE" \
+    ip addr del "${PATRON_SUBNET%.*}.250/24" dev "$STAFF_IFACE"
+  for i in $(seq 1 25); do got="$(from "$STAFF_NET" "$STAFF_IP" 8443)"; [ "$got" = open ] && break; sleep 1; done
+  [ "$got" = open ] && pass "back on its own network, they open again" || fail "the staff port did not reopen"
 }
 
 # ---------------------------------------------------------------------------
@@ -452,7 +528,7 @@ aftermath() {
   # once the networks are removed.
   local ifaces
   ifaces="$(ls /sys/class/net | tr '\n' ' ')"
-  case "$ifaces" in *oabtheater*|*oabpatron*) fail "test bridge devices are still on the host: $ifaces" ;;
+  case "$ifaces" in *oabtheater*|*oabpatron*|*oabstaff*) fail "test bridge devices are still on the host: $ifaces" ;;
     *) pass "no test bridge devices left on the host" ;; esac
 
   # A weaker check, and labelled as one: this reads a FRESH container
@@ -472,8 +548,10 @@ main() {
   cleanup
   preflight
   topology
+  staff_before_the_firewall
   wizard
   posture
+  staff_behind_the_firewall
   watchdog
   aftermath
   printf '\n'
