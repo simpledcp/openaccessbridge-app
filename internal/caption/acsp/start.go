@@ -6,7 +6,8 @@ package acsp
 // start position at once, and the same position again when the picture moves. After
 // a skip it said captions on 2.7 s before the picture moved, and the next thing it
 // sent was a position that had moved. Counting from "captions on" therefore ran
-// captions early. A pause is only "captions off".
+// captions early. A film that was standing partway moved at once, with nothing sent to
+// confirm it. A pause is only "captions off".
 
 import (
 	"time"
@@ -38,6 +39,10 @@ type heldStart struct {
 // startFrom takes a position while a film is starting. Captions stay at the start
 // position until the server shows that the picture is moving.
 func (m *Machine) startFrom(req Request) {
+	if m.held == nil && m.state == model.StatePaused {
+		m.release(req.TimelineMS)
+		return
+	}
 	now := m.clock()
 	pos, at := req.TimelineMS-req.lagMS, now.Add(-time.Duration(req.lagMS)*time.Millisecond)
 	if h := m.held; h != nil {

@@ -2498,7 +2498,8 @@ state: captions on means playing, captions off means anything else.
 1. It announces a start up to 2.7 s before the picture moves, and captions ran early by
    that much. They now stay at the start position until it repeats that position
    (which it does as the film starts) or sends one that has moved. After 4 s without
-   either they run on from the start, so nothing is held back for good.
+   either they run on from the start, so nothing is held back for good. A film that was
+   standing partway does not wait: it moved at once each time, and nothing confirmed it.
 2. Captions off while a film was playing, or is standing partway through, is a pause.
    Phones say "The film is paused." and the welcome line stays away until the film is
    unloaded. A film waiting at its first frame is still "waiting for the show".

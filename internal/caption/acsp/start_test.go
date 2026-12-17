@@ -157,9 +157,7 @@ func TestCaptionsOffPartwayIsAPause(t *testing.T) {
 		}
 		r.output(true)
 		r.position(9500, true)
-		r.wait(300 * time.Millisecond)
-		r.position(9500, true)
-		r.wait(700 * time.Millisecond)
+		r.wait(700 * time.Millisecond) // nothing more is sent, and the film moved at once
 		r.shows("resumed", "10", model.PatronCaptionActive)
 	})
 	t.Run("moved while paused", func(t *testing.T) {
@@ -178,6 +176,10 @@ func TestCaptionsOffPartwayIsAPause(t *testing.T) {
 		r.output(false)
 		r.position(164000, false)
 		r.shows("standing partway", "", model.PatronCaptionPaused)
+		r.output(true)
+		r.position(38421, true) // after a skip back
+		r.wait(700 * time.Millisecond)
+		r.shows("playing from there", "39", model.PatronCaptionActive)
 	})
 	t.Run("playing on without captions", func(t *testing.T) {
 		r := playing(t)
