@@ -109,6 +109,9 @@ def main():
     ap.add_argument("--rule1", type=float, default=2.4, help="endpoint: trailing silence (s) with nothing decoded")
     ap.add_argument("--rule2", type=float, default=1.2, help="endpoint: trailing silence (s) after some text")
     ap.add_argument("--rule3", type=float, default=20.0, help="endpoint: max segment length (s)")
+    ap.add_argument("--soft-endpoint", type=float, default=0, metavar="SECONDS",
+                    help="end a segment at an endpoint WITHOUT resetting the recogniser (a fresh NeMo state loses "
+                         "the next words), and reset only at the first endpoint after this many seconds; 0 = always reset")
     ap.add_argument("--block-ms", type=int, default=10)
     ap.add_argument("--raw-ts", action="store_true", help="add per-word token-timestamp spans to the raw lines")
     ap.add_argument("--gate-kind", choices=list(event_gate.KINDS), default="", help="turn the gate on (default off)")
@@ -124,6 +127,10 @@ def main():
     except ValueError as e:
         ap.error(str(e))
     gparams = None
+    if a.soft_endpoint and (a.gate_kind or a.punct_dir):
+        ap.error("--soft-endpoint is for a model that punctuates its own text, ungated")
+    if a.soft_endpoint:
+        a.rule3 = 1e6       # it counts from the last reset, so it would hold forever after 20 s
     if a.gate_kind:
         if a.block_ms != 10:
             ap.error("the gate needs --block-ms 10 (its replay assumes the 10 ms block grid)")
@@ -191,6 +198,8 @@ def main():
     seg_start = 0       # samples at the last recogniser reset (rule-1 resets of empty segments included)
     last_change = 0     # samples at the last raw text change
     blk = 16000 * a.block_ms // 1000 * 2
+    done = 0            # --soft-endpoint: characters and words of the recogniser's text in ended segments
+    done_words = 0
 
     def emit(ems, reason=None):
         for e in ems:
@@ -205,12 +214,16 @@ def main():
         if end:
             o.update(reason=reason, seg_s=round((samples - seg_start) / 16000, 3))
         if a.raw_ts:
-            o["ts"] = spans_of(rec, s, txt)
+            sp = spans_of(rec, s, full())
+            o["ts"] = sp and sp[done_words:]
         out(o)
 
-    def result():
+    def full():
         r = rec.get_result(s)
         return (r if isinstance(r, str) else r.text).strip()
+
+    def result():
+        return full()[done:].strip()
 
     rd = sys.stdin.buffer
     while True:
@@ -237,13 +250,18 @@ def main():
         if rec.is_endpoint(s):
             if txt:
                 reason = punct_policy.end_reason((samples - seg_start) / 16000, (samples - last_change) / 16000,
-                                                 a.rule2, a.rule3)
+                                                 a.rule2, a.rule3)   # never "forced" with --soft-endpoint
                 p_s0 = pc["s"]
                 emit(policy.end(txt, samples / 16000, reason), reason)
                 raw_line(txt, True, p_s0, reason)
                 seg += 1
-            rec.reset(s)
-            seg_start = samples
+            if (samples - seg_start) / 16000 >= a.soft_endpoint:
+                rec.reset(s)
+                seg_start = samples
+                done = done_words = 0
+            elif txt:
+                f = full()
+                done, done_words = len(f), len(f.split())
             prev = ""
     # EOF: flush what is buffered (the harness already appended real-time-paced
     # trailing silence, so this only matters for the last few frames)

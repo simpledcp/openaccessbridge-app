@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live transcript test</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --line:#2c313b; --ink:#f1f3f6; --muted:#9aa4b2; --warn:#ffc247; --ok:#3ddc84; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:1rem 1.25rem; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:.4rem 1.5rem; align-items:baseline; }
+  h1 { font-size:1.15rem; margin:0; }
+  .muted { color:var(--muted); font-size:.9rem; } .warn { color:var(--warn); }
+  .meter { width:12rem; height:.6rem; background:#0b0d10; border:1px solid var(--line); border-radius:99px; overflow:hidden; display:inline-block; vertical-align:middle; }
+  .meter i { display:block; height:100%; width:0; background:var(--ok); }
+  main { flex:1; min-height:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(20rem,1fr)); gap:1rem; margin-top:.8rem; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:.8rem 1rem; display:flex; flex-direction:column; min-height:0; }
+  h2 { font-size:1rem; margin:0; }
+  .text { flex:1; min-height:0; overflow-y:auto; font-size:1.45rem; line-height:1.4; margin-top:.6rem; }
+  .text p { margin:0 0 .35em; color:var(--muted); } .text p.now { color:var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live transcript test — <span id="stream">HI</span></h1>
+  <span class="muted" id="feed">connecting…</span>
+  <span class="muted"><span class="meter"><i id="bar"></i></span> <span id="level"></span></span>
+  <span class="muted">Computer-generated, will contain errors. Nothing is saved.</span>
+</header>
+<main id="cols"></main>
+<script>
+"use strict";
+const cols = {}, $ = id => document.getElementById(id), s = x => x.toFixed(1) + " s";
+function column(e) {
+  const sec = document.createElement("section"), h = document.createElement("h2"), m = document.createElement("div"), t = document.createElement("div");
+  h.textContent = e.label; m.className = "muted"; t.className = "text";
+  sec.append(h, m, t); $("cols").append(sec);
+  return cols[e.name] = { m, t, last: "" };
+}
+function facts(e) {
+  if (e.state !== "running") return e.state + "…";
+  const f = [e.words + " words"];
+  if (e.lag_n) f.push("typically " + s(e.lag_p50) + " behind, worst 5% over " + s(e.lag_p95));
+  if (e.cores) f.push(e.cores.toFixed(1) + " CPU cores");
+  if (e.queue_s > 1) f.push("falling behind by " + s(e.queue_s));
+  if (e.dropped_s) f.push(s(e.dropped_s) + " of audio skipped");
+  return f.join(" · ");
+}
+function draw(d) {
+  $("stream").textContent = d.stream;
+  const quiet = d.level !== null && d.level < -48;
+  $("feed").textContent = d.feed + (quiet && d.feed === "live" ? " — but nothing is playing" : "");
+  $("feed").className = quiet || d.feed.startsWith("no audio") ? "warn" : "muted";
+  $("level").textContent = d.level === null ? "" : Math.round(d.level) + " dBFS";
+  $("bar").style.width = d.level === null ? 0 : Math.max(0, Math.min(100, (d.level + 60) / 60 * 100)) + "%";
+  for (const e of d.engines) {
+    const c = cols[e.name] || column(e);
+    c.m.textContent = facts(e);
+    // A new line only where the speaker paused; a forced cut falls mid-sentence.
+    const lines = []; let join = false;
+    for (const g of e.segs) {
+      // A mark the engine decided after the pause belongs to the line before it.
+      const [, mark, text] = g.text.match(/^([.,?!]*)\s*(.*)$/s);
+      if (mark && lines.length) lines[lines.length - 1] += mark;
+      if (!text) continue;
+      if (join) lines[lines.length - 1] += " " + text; else lines.push(text);
+      join = g.end === "forced";
+    }
+    const key = lines.join("\n");
+    if (key === c.last) continue;
+    c.last = key;
+    const atEnd = c.t.scrollHeight - c.t.scrollTop - c.t.clientHeight < 60;
+    c.t.replaceChildren(...lines.map((l, i) => { const p = document.createElement("p"); p.textContent = l; if (i >= lines.length - 2) p.className = "now"; return p; }));
+    if (atEnd) c.t.scrollTop = c.t.scrollHeight;
+  }
+}
+const ev = new EventSource("/events");
+ev.onmessage = m => draw(JSON.parse(m.data));
+ev.onerror = () => { $("feed").textContent = "the test page has stopped"; $("feed").className = "warn"; };
+</script>
+</body>
+</html>

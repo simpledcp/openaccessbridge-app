@@ -44,3 +44,14 @@
 !/tools/mix_gate_corpus.py
 !/tools/gate_scores.py
 !/tools/gate_replay.py
+!/live/
+/live/*
+!/live/live.py
+!/live/live.html
+!/live/compare.py
+!/live/cues/
+/live/cues/*
+!/live/cues/main.go
+!/live/tap/
+/live/tap/*
+!/live/tap/main.go

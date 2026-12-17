@@ -43,6 +43,7 @@ or against the budget.
 | `harness/test_punct_metrics.py` | Spike-local checks of the punctuation metrics and policies (fake model, no audio). Run by hand; not in `make check`. |
 | `harness/test_load_report.py` | Spike-local checks of the load check (synthetic reports and rows: coverage, margin, gaps, minimum 99, a pre-steady first hold window, load below step 6's, generator flags, clock basis and skew, mismatch and the target's host, attachment, summary labels). Run by hand; not in `make check`. |
 | `harness/test_gate.py` | Spike-local checks of the gate core (order, fail-open deadline, finality, speech-conditioned rule, no hold of an open tail word, every preset and grid row able to hold, append-only into the punctuation policy), the held-word alignment and its time attribution, the gate-CPU basis, the pre-screen split, `tslag`, and the agreement of the live and offline evidence paths. Run by hand and by `gate.sh checks`. |
+| `live/` | **Live test page**: engines side by side on the running app's own HI feed ("Live test"). Never a measurement. |
 | `tools/refs.py` | Reference word-timing files: draft from a model, export to Audacity, import a human-corrected version, check. |
 | `tools/seed_devhost_corpus.sh` | Builds the dev-host smoke corpus from the research clips. This is not the Phase 1 corpus. |
 | `tools/punct_oracle.py` | Post-hoc full-context punctuation oracle for saved runs (the model once per final segment). |
@@ -422,6 +423,64 @@ harness keeps them in the transcript (`end_reasons`) and counts them in the
 row. A client should start a new line only after a silence endpoint.
 `punct_replay.py` re-drives with the recorded reasons, and infers them from
 the raw positions for runs that predate them.
+
+## Live test
+
+Shows what the engines write for the audio a running app is carrying now. `tap`
+joins the app as one more listener, so the app and its listeners are undisturbed.
+
+```sh
+go build -o ~/.cache/oab-asr-spike/bin/hi-tap ./spikes/asr/live/tap      # from the repo root
+~/.cache/oab-asr-spike/venv/bin/python -I spikes/asr/live/live.py         # http://127.0.0.1:18100/
+```
+
+`--engines a,b` picks them by their `run.py` names, `--stream VI-N` the other
+feed, and `--wav FILE` plays a 16 kHz mono file in real time instead. The page is
+on loopback unless `--bind` says otherwise.
+
+- Nothing is stored. The last 60 segments of text are in the process's memory.
+- "Behind" runs from a word's end, by the engine's own word times, to its text
+  leaving the engine. It leaves out the app's capture, Opus and network delay and
+  the tap's 40 ms buffer, and engines date words differently, so it is not D47's
+  word lag and does not rank them.
+- There is no reference, so there is no accuracy figure.
+
+**Against the film's own captions.** `live/compare.py RECORDING.jsonl DCP_FOLDER`
+lines a recorded transcript up with the closed-caption track of the same film and
+counts the words that differ. It needs `go build -o
+~/.cache/oab-asr-spike/bin/dcp-cues ./spikes/asr/live/cues` and an unencrypted
+caption track. Captions are edited for reading, so the figure is an upper
+estimate of the error. A recording is film dialogue: keep it outside the
+repository and delete it after the comparison.
+
+First comparison, 2026-12-17: one 8-minute comedy, three showings, 425 caption
+words. `nemotron-en-560-soft` got 77%, 77% and 80% of them, `nemotron-en-1120-soft`
+80%, 76% and 77%. The worst lines were shouted, in a put-on accent, or overlapping.
+The larger model was no better. One film is too few to judge D47's pass mark by.
+
+**First film title, 2026-12-16 (dev host).** The owner judged Zipformer unusable
+on it and Nemotron much better. Comparing Nemotron's settings afterwards showed
+that the recogniser reset at every pause was costing it words: a fresh state
+misses the start of the next phrase. `--soft-endpoint 600` (presets
+`nemotron-en-560-soft`, `nemotron-en-1120-soft`) still ends the segment at a
+pause, but keeps the state and resets only at the first pause after 10 minutes.
+Word errors on the `corpus-gate` speech mixes, decoded offline (248 reference
+words per level, the same three clips each time; machine-drafted references):
+
+| Music bed | 560 reset | 560 soft | 1120 reset | 1120 soft |
+|---|---|---|---|---|
+| none | 8.1% | 4.4% | 9.7% | 4.4% |
+| 20 dB below speech | 7.7% | 4.4% | 10.1% | 4.4% |
+| 10 dB below | 10.1% | 4.8% | 10.1% | 4.0% |
+| 5 dB below | 10.1% | 4.8% | 10.5% | 4.0% |
+| level with speech | 12.1% | 6.0% | 11.7% | 6.9% |
+
+Nearly all of the gain is deleted words (11 to 17 per level, down to 1 or 2).
+None of the four wrote a word on the non-speech clips. Three clean-voiced clips
+say nothing about film dialogue, a show longer than the 10-minute reset was not
+run, and none of this is Phase 1 evidence. Parakeet Unified (streaming, 560 ms)
+was tried and dropped: 52 s of compute for 11 s of audio at 2 threads, on a busy
+host.
 
 ## References: the ruler, and who checked it
 

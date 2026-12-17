@@ -77,6 +77,11 @@ ENGINES = {
                                     punct=PUNCT, role="shortlist", licence="Apache-2.0 per model cards (+ punct Apache-2.0 per HF card); not reviewed"),
     "nemotron-en-560": dict(_tr("sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25", *_I8),
                             role="shortlist", licence="NVIDIA Open Model License"),
+    # the same family with no reset at a pause (sherpa_engine.py --soft-endpoint): see README.md "Live test"
+    "nemotron-en-560-soft": dict(_tr("sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25", *_I8), soft_endpoint=600,
+                                 role="live-test candidate", licence="NVIDIA Open Model License"),
+    "nemotron-en-1120-soft": dict(_tr("sherpa-onnx-nemotron-speech-streaming-en-0.6b-1120ms-int8-2026-04-25", *_I8), soft_endpoint=600,
+                                  role="live-test candidate", licence="NVIDIA Open Model License"),
     "nemotron-3.5-160": dict(_tr("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11", *_I8),
                              role="shortlist", licence="OpenMDW-1.1"),
     # reference points
@@ -188,6 +193,8 @@ def engine_cmd(name, threads, args):
             cmd += ["--punct-dir", os.path.join(m, e["punct"]), "--punct-mode", mode]
             if params:
                 cmd += ["--punct-opts", punct_policy.opts_str(params)]
+        if e.get("soft_endpoint"):
+            cmd += ["--soft-endpoint", str(e["soft_endpoint"])]
         need = [f"{d}/{e[k]}" for k in ("encoder", "decoder", "joiner")] + [f"{d}/tokens.txt"]
         if e.get("punct"):
             need += [os.path.join(m, e["punct"], "model.int8.onnx"), os.path.join(m, e["punct"], "bpe.vocab")]
