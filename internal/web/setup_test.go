@@ -339,3 +339,34 @@ func TestSetupCompletionIsGatedOnARealCheck(t *testing.T) {
 		}
 	})
 }
+
+// The setup page's server step shares its record with the calibration page. It
+// must not cost the room the audio input somebody already chose and tested.
+func TestServerStepKeepsTheSavedAudioInput(t *testing.T) {
+	for _, id := range []string{"auditorium-1", "screen-3"} {
+		srv, store := newSetupServer(t)
+		if err := store.PutAuditoriumProfile(model.AuditoriumProfile{
+			AuditoriumID: "auditorium-1", InputDeviceID: "by-path:card,0", ChannelMapping: "stereo:L=HI,R=VI-N", GainNotes: "rear Line In",
+			CinemaServerIP: "10.0.0.1", ExpectedScreenName: "Old",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.AdminHandler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/admin/setup/server",
+			strings.NewReader(`{"auditorium_id":"`+id+`","cinema_server_ip":"10.10.20.15","expected_screen_name":""}`)))
+		if rec.Code != 200 {
+			t.Fatalf("%s: status %d: %s", id, rec.Code, rec.Body)
+		}
+		ps, err := store.ListAuditoriumProfiles()
+		if err != nil || len(ps) != 1 {
+			t.Fatalf("%s: want one profile, got %d (%v)", id, len(ps), err)
+		}
+		p := ps[0]
+		if p.AuditoriumID != id || p.CinemaServerIP != "10.10.20.15" || p.ExpectedScreenName != "" {
+			t.Errorf("%s: the step was not saved as entered: %+v", id, p)
+		}
+		if p.InputDeviceID != "by-path:card,0" || p.ChannelMapping != "stereo:L=HI,R=VI-N" || p.GainNotes != "rear Line In" {
+			t.Errorf("%s: the saved audio input was lost: %+v", id, p)
+		}
+	}
+}

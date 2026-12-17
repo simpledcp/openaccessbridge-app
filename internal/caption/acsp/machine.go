@@ -516,6 +516,12 @@ func (m *Machine) handleSetRPL(req Request) Response {
 func (m *Machine) syncContent(force bool) {
 	idx := m.selectSegment(m.timelineMS, m.playoutID)
 	if idx < 0 {
+		if m.activeSeg >= 0 {
+			// The film now playing is not one we hold captions for. Showing the
+			// last film's would be worse than showing none.
+			m.blankOutput()
+			m.activeSeg, m.currentRPL = -1, nil
+		}
 		return
 	}
 	seg := m.segments[idx]
@@ -1066,6 +1072,9 @@ func (m *Machine) Run(ctx context.Context, t Transport) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case req := <-reqCh:
+			if req.PlayState == PlayPlaying && !req.Received.IsZero() {
+				req.TimelineMS += time.Since(req.Received).Milliseconds()
+			}
 			resp := m.Handle(req)
 			_ = t.Send(ctx, resp)
 		case <-ticker.C:

@@ -2267,3 +2267,11 @@ a list. `netns-appliance-test.sh` now has a third network and two outsiders.
 
 The first push of this batch also failed CI on an older fault: `patron-loadgen`
 wrote its progress from two goroutines at once.
+
+## Captions from a real cinema server (D51)
+
+`internal/caption/acsp/tcp.go` speaks the protocol recorded from a Christie server
+and a USL caption encoder. `captionlink.go` in core follows the server saved on the
+setup page and `welcome.go` fills the time when nothing captioned plays. The RPL
+parser reads the server's real form beside the provisional one. Saving the server
+step of setup no longer wipes the room's saved audio input.

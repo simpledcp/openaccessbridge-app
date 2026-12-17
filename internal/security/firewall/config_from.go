@@ -14,6 +14,8 @@ const (
 	DefaultWebRTCPortRange = "10000-20000"
 	// DefaultACSPPort is the PROVISIONAL ACSP port (D7); Phase 0A confirms it (B1).
 	DefaultACSPPort = 4170
+	// captionHTTPPort is where a cinema server serves its caption files.
+	captionHTTPPort = 80
 )
 
 // DefaultPatronWebPorts returns the patron web UI ports opened on the client

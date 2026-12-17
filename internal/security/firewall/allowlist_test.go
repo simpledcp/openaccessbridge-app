@@ -44,11 +44,15 @@ func TestAllowlist_MultipleIPsOneFamily(t *testing.T) {
 			if !containsRule(body, tc.wantRule) {
 				t.Fatalf("missing rule %q; %s chain:\n%s", tc.wantRule, tc.chain, strings.Join(body, "\n"))
 			}
-			// Exactly one theater rule — the allowlist collapses into one set, it
-			// does not multiply into per-address rules.
+			// Exactly one theater rule per port — the allowlist collapses into one
+			// set, it does not multiply into per-address rules. The caption download
+			// is the second port, and only ever on the way out.
+			if download := `oif "eth0" ip daddr { 192.0.2.10, 192.0.2.11, 192.0.2.12 } tcp dport 80 accept`; !containsRule(chainBody(t, script, "output"), download) {
+				t.Fatalf("missing caption download rule %q", download)
+			}
 			n := 0
 			for _, ln := range body {
-				if strings.Contains(ln, "192.0.2.") {
+				if strings.Contains(ln, "192.0.2.") && !strings.Contains(ln, "dport 80 ") {
 					n++
 				}
 			}

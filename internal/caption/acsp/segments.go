@@ -36,6 +36,9 @@ import (
 //     breaks ties between overlapping segments and only when it is unambiguous.
 //     This is deliberate: §5.2 item 4 warns that Playout IDs are not dependably
 //     unique, so a stale or zero ID must never override an advancing timeline.
+//  6. An RPL that states its own timeline (rpl.RPL.OwnTimeline, the form a Christie
+//     server sends) is exempt from 1, 2 and 4: its positions count from the start of
+//     its own playout, so it starts at 0 and is selected by Playout ID alone.
 //  5. Retention is capped (maxRetainedSegments): an abandoned RPL — a new show
 //     loaded without the Terminate Lease the §5.2 new-show sequence calls for — is
 //     not held forever, and the fetched assets behind it are evicted at the
@@ -97,7 +100,11 @@ func (m *Machine) putSegment(doc *rpl.RPL, fp string) int {
 		m.segments[i].fp = fp
 		return i
 	}
-	seg := rplSegment{startMS: m.nextSegmentStart(doc), durMS: doc.TotalDurationMS(),
+	start := int64(0)
+	if !doc.OwnTimeline {
+		start = m.nextSegmentStart(doc)
+	}
+	seg := rplSegment{startMS: start, durMS: doc.TotalDurationMS(),
 		playout: doc.PlayoutID, fp: fp, doc: doc}
 	m.segments = append(m.segments, seg)
 	idx := len(m.segments) - 1
@@ -128,7 +135,7 @@ func (m *Machine) findSegment(doc *rpl.RPL, fp string) int {
 		return -1
 	}
 	for i, s := range m.segments {
-		if s.playout == doc.PlayoutID && sameResources(s.doc, doc) {
+		if s.playout == doc.PlayoutID && (doc.OwnTimeline || sameResources(s.doc, doc)) {
 			return i
 		}
 	}
@@ -183,6 +190,17 @@ func (m *Machine) nextSegmentStart(doc *rpl.RPL) int64 {
 // is held.
 func (m *Machine) selectSegment(posMS int64, playoutID string) int {
 	if len(m.segments) == 0 {
+		return -1
+	}
+	if last := len(m.segments) - 1; m.segments[last].doc.OwnTimeline {
+		if playoutID == "" {
+			return last // no position yet: get the newest list ready
+		}
+		for i := last; i >= 0; i-- {
+			if m.segments[i].playout == playoutID {
+				return i
+			}
+		}
 		return -1
 	}
 	first := -1

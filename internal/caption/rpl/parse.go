@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -61,6 +62,8 @@ func ParseBytes(b []byte) (*RPL, error) {
 			// Accept any root; the canonical local name is
 			// AuxResourcePresentationList but vendors vary.
 			sawRoot = true
+			r.PlayoutID = attr(se, "PlayoutID")
+			r.ID = attr(se, "Id")
 			continue
 		}
 		switch local {
@@ -97,6 +100,14 @@ func ParseBytes(b []byte) (*RPL, error) {
 					curReel.EditRate = er
 				}
 			}
+		case "reelresources":
+			reel, err := parseReelResources(dec, se)
+			if err != nil {
+				return nil, fmt.Errorf("parse rpl: %w", err)
+			}
+			reel.ReelNumber = len(r.Reels) + 1
+			r.Reels = append(r.Reels, reel)
+			r.OwnTimeline = true
 		case "resource":
 			res, err := parseResource(dec, se)
 			if err != nil {
@@ -110,10 +121,61 @@ func ParseBytes(b []byte) (*RPL, error) {
 			curReel.Resources = append(curReel.Resources, res)
 		}
 	}
+	if r.OwnTimeline {
+		sort.SliceStable(r.Reels, func(i, j int) bool { return r.Reels[i].StartUnits < r.Reels[j].StartUnits })
+	}
 	if !sawRoot {
 		return nil, fmt.Errorf("rpl: no root element")
 	}
 	return r, nil
+}
+
+// parseReelResources reads one reel of the list a real server sends (a Christie
+// server, 2026-12-17). Everything but the address is in attributes:
+//
+//	<ReelResources ReelID EditRate="24 1" TimelineOffset="0">
+//	  <ReelResource Id ResourceType Language EntryPoint Duration IntrinsicDuration>
+//	    <ResourceFile>http://…</ResourceFile>
+func parseReelResources(dec *xml.Decoder, se xml.StartElement) (Reel, error) {
+	var body struct {
+		Resources []struct {
+			Attrs []xml.Attr `xml:",any,attr"`
+			File  string     `xml:"ResourceFile"`
+		} `xml:"ReelResource"`
+	}
+	if err := dec.DecodeElement(&body, &se); err != nil {
+		return Reel{}, err
+	}
+	reel := Reel{StartUnits: atoiOr(attr(se, "TimelineOffset"), 0)}
+	if er, err := timedtext.ParseEditRate(attr(se, "EditRate")); err == nil {
+		reel.EditRate = er
+	}
+	for _, x := range body.Resources {
+		get := func(name string) string { return attr(xml.StartElement{Attr: x.Attrs}, name) }
+		typ := get("ResourceType")
+		res := Resource{
+			ID: get("Id"), RawType: typ, Kind: kindFromType(typ),
+			Language: get("Language"), Locator: strings.TrimSpace(x.File),
+			EditRate:        reel.EditRate,
+			EntryPointUnits: atoiOr(get("EntryPoint"), 0),
+			// Duration is how much of the file plays; the file itself may be longer.
+			IntrinsicDurationUnits: atoiOr(get("Duration"), atoiOr(get("IntrinsicDuration"), 0)),
+		}
+		if res.Language == "" {
+			res.Language = "und" // a track with no stated language is still shown
+		}
+		reel.Resources = append(reel.Resources, res)
+	}
+	return reel, nil
+}
+
+func attr(se xml.StartElement, name string) string {
+	for _, a := range se.Attr {
+		if strings.EqualFold(a.Name.Local, name) {
+			return strings.TrimSpace(a.Value)
+		}
+	}
+	return ""
 }
 
 // xmlResource matches a <Resource> by local name regardless of namespace.

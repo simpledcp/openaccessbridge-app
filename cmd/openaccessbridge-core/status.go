@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/simpledcp/openaccessbridge/internal/caption"
@@ -52,6 +53,20 @@ type captionStack struct {
 	// actually drives, so it is a measurement rather than an inference.
 	ctrl            *caption.Controller
 	captionWarnings *readiness.CaptionWarnings
+	// captionHost is the only machine captions may be downloaded from.
+	captionHost *atomic.Pointer[string]
+	// welcome is set while a cinema server is followed and demo captions are allowed.
+	welcome *atomic.Pointer[welcome]
+}
+
+// languages is what phones are offered: the film's, or the welcome's between films.
+func (c captionStack) languages() []web.LangOption {
+	if w := c.welcome.Load(); w != nil {
+		if l := w.languages(); l != nil {
+			return l
+		}
+	}
+	return langOptions(c.machine.State().AvailableLanguages)
 }
 
 // newCaptionStack builds the caption path: warnings sink, resolver, loader,
@@ -65,13 +80,15 @@ type captionStack struct {
 func newCaptionStack(store *config.SQLiteStore, log *logging.Logger, hub *fanout.Hub,
 	ctrl *caption.Controller, fetcher resolver.MediaBlockFetcher, cacheBytes int64) captionStack {
 	warnings := readiness.NewCaptionWarnings(leaseWarnFraction(store, log))
-	res := resolver.NewPluggable(fetcher, nil, log)
+	host := &atomic.Pointer[string]{}
+	res := resolver.NewPluggable(fetcher, captionHTTPClient(host), log)
 	loader := newCaptionLoader(resolver.NewPipeline(res, resolver.NewCache(cacheBytes), log), 1, warnings)
 	aud, _ := auditoriumProfile(store)
 	opts := captionMachineOptions(store, log, aud, warnings)
 	opts.Controller, opts.Resolver, opts.Loader = ctrl, res, loader
 	return captionStack{
 		machine: acsp.New(opts), hub: hub, res: res, ctrl: ctrl, captionWarnings: warnings,
+		captionHost: host, welcome: &atomic.Pointer[welcome]{},
 	}
 }
 

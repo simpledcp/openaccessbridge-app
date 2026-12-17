@@ -106,10 +106,10 @@ func TestVariantB_InputRule(t *testing.T) {
 	if !containsRule(in, want) {
 		t.Fatalf("Variant B input chain missing saddr rule %q; got:\n%s", want, strings.Join(in, "\n"))
 	}
-	// Variant B needs no extra output rule beyond lo/established.
+	// Variant B needs no output rule beyond lo/established and the caption download.
 	out := chainBody(t, script, "output")
 	for _, ln := range out {
-		if strings.Contains(ln, "daddr") {
+		if strings.Contains(ln, "daddr") && !strings.Contains(ln, "tcp dport 80 accept") {
 			t.Fatalf("Variant B must not emit an extra output daddr rule, got %q", ln)
 		}
 	}

@@ -195,6 +195,12 @@ func Generate(cfg Config) (string, error) {
 				cfg.TheaterIface, fam.kw, fam.literal(), cfg.ACSPPort)
 		}
 	}
+	// The server only says where its captions are; they are downloaded from it over
+	// plain HTTP, whichever side opened the ACSP connection.
+	for _, fam := range allow.families() {
+		fmt.Fprintf(&b, "    oif %q %s daddr %s tcp dport %d accept    # caption download from the cinema server\n",
+			cfg.TheaterIface, fam.kw, fam.literal(), captionHTTPPort)
+	}
 	if sup := cfg.SupportEgress; sup != nil {
 		// §9.4's support window. OUTPUT only, one address, one port, and no
 		// matching input rule anywhere — the return traffic is admitted by the

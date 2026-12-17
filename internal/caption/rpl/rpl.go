@@ -24,6 +24,10 @@ type RPL struct {
 	ID        string
 	PlayoutID string
 	Reels     []Reel
+	// OwnTimeline is set when the list places its reels itself (TimelineOffset), as
+	// the list from a real server does. Positions then count from the start of
+	// this list's playout.
+	OwnTimeline bool
 }
 
 // Reel is one reel's auxiliary resources. An empty Resources list is legitimate
@@ -42,6 +46,9 @@ type Reel struct {
 	EditRate        timedtext.EditRate
 	EntryPointUnits int64
 	DurationUnits   int64
+	// StartUnits is the reel's TimelineOffset, used when RPL.OwnTimeline is set.
+	// Only 0 has been seen; that it counts edit units is an assumption (B1).
+	StartUnits int64
 }
 
 // Resource is a single auxiliary resource. For accessibility we care about the
@@ -163,6 +170,9 @@ func (r *RPL) Languages() []string {
 // index i, computed as the cumulative duration of the preceding reels. Used to map
 // reel-relative cue times onto the composition timeline (§5.3 / §5.5).
 func (r *RPL) ReelOffsetMS(i int) int64 {
+	if r.OwnTimeline && i >= 0 && i < len(r.Reels) {
+		return unitsToMS(r.Reels[i].StartUnits, r.Reels[i].EditRate)
+	}
 	var off int64
 	for j := 0; j < i && j < len(r.Reels); j++ {
 		off += r.Reels[j].DurationMS()
@@ -184,6 +194,15 @@ func (r *RPL) ReelIndexAt(posMS int64) int {
 	if posMS <= 0 {
 		return 0
 	}
+	if r.OwnTimeline {
+		at := 0
+		for i := range r.Reels {
+			if r.ReelOffsetMS(i) <= posMS {
+				at = i
+			}
+		}
+		return at
+	}
 	var off int64
 	for i, re := range r.Reels {
 		d := re.DurationMS()
@@ -199,6 +218,12 @@ func (r *RPL) ReelIndexAt(posMS int64) int {
 // reel declares a duration. Used to place an RPL on the timeline as a segment.
 func (r *RPL) TotalDurationMS() int64 {
 	var total int64
+	if r.OwnTimeline {
+		for i, re := range r.Reels {
+			total = max(total, r.ReelOffsetMS(i)+re.DurationMS())
+		}
+		return total
+	}
 	for _, re := range r.Reels {
 		total += re.DurationMS()
 	}
@@ -215,13 +240,11 @@ func (re Reel) DurationMS() int64 {
 	if ms := unitsToMS(re.DurationUnits, re.EditRate); ms > 0 {
 		return ms
 	}
-	var max int64
+	var longest int64
 	for _, res := range re.Resources {
-		if d := res.DurationMS(); d > max {
-			max = d
-		}
+		longest = max(longest, res.DurationMS())
 	}
-	return max
+	return longest
 }
 
 // EntryPointMS returns the reel-level entry point in milliseconds (0 when absent).

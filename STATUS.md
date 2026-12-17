@@ -320,8 +320,8 @@ writer, and that the build number is stamped.
   implementation; the all-hex question cannot be settled here at all, so the
   appliance flags it rather than guessing. Confirming either needs a phone fleet
   (B2).
-- **The ACSP supervisor has no production caller**: `cmd/openaccessbridge-core`
-  still runs the self-advancing demo, because the real transport is B1-gated.
+- **The caption link has run against one real server only** (D51): one Christie,
+  one 8-minute film. B1 lists what has not been seen.
 - **The ICE scope row is as fresh as the last posture reconcile** (15 s), not as
   fresh as the last patron's answer. That matches every other posture row on the
   dashboard, but it means a booth watching the page sees a confinement change one

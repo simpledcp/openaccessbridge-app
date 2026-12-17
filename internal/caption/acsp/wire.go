@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 )
 
 // RequestType is an ACSP request issued by the server (media block) to the ACS
@@ -66,6 +67,10 @@ type Request struct {
 
 	// SetOutputMode
 	OutputEnabled *bool `json:"output_enabled,omitempty"`
+
+	// Received is when the request arrived, if the transport knows. A position that
+	// waited behind a caption download is moved on by that much.
+	Received time.Time `json:"-"`
 }
 
 // Response is the ACS→server reply.
@@ -78,7 +83,7 @@ type Response struct {
 
 // Transport is the ACS side of the ACSP connection: it receives requests from the
 // server and sends responses. Implementations: ChanTransport (in-process, used by
-// the simulator) and (Phase 0A) a TCP transport with the real framing codec.
+// the simulator) and the TCP transport in tcp.go.
 type Transport interface {
 	Recv(ctx context.Context) (Request, error)
 	Send(ctx context.Context, r Response) error

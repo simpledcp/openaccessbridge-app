@@ -224,6 +224,17 @@ func (s *Server) handleSetupServer(w http.ResponseWriter, r *http.Request) {
 		model.AuditoriumProfile
 		AuditoriumName string `json:"auditorium_name"`
 	}
+	// The same record holds the audio input chosen on the calibration page, so
+	// what this step does not send is kept. The appliance serves one room: a new
+	// id renames that room's record and does not start an empty one beside it.
+	previous, err := s.deps.Store.ListAuditoriumProfiles()
+	if err != nil {
+		http.Error(w, "could not read the saved profile", http.StatusInternalServerError)
+		return
+	}
+	if len(previous) > 0 {
+		body.AuditoriumProfile = previous[0]
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -248,6 +259,12 @@ func (s *Server) handleSetupServer(w http.ResponseWriter, r *http.Request) {
 	if err := s.deps.Store.PutAuditoriumProfile(p); err != nil {
 		http.Error(w, "could not save profile", http.StatusInternalServerError)
 		return
+	}
+	if len(previous) > 0 && previous[0].AuditoriumID != p.AuditoriumID {
+		if err := s.deps.Store.DeleteAuditoriumProfile(previous[0].AuditoriumID); err != nil {
+			http.Error(w, "could not remove the room's old profile", http.StatusInternalServerError)
+			return
+		}
 	}
 	writeJSON(w, s.setup.State())
 }

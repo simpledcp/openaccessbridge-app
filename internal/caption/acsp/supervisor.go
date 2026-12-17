@@ -18,10 +18,7 @@ import (
 // firewall enforces the same rule at the packet level (§9.1), and the two are
 // belt-and-braces, not alternatives.
 //
-// The real connector is Phase 0A work (BLOCKER B1): the framing/PDU codec, the
-// port, and the initiation direction are all confirmed against a live server
-// before a TCP implementation is written. Everything above this seam — dialing
-// policy, backoff, reconnect, lease-expiry self-heal — is finished and tested here.
+// TCPConnector is the real one, for Variant A. Variant B has no connector yet.
 type Connector interface {
 	Connect(ctx context.Context, addr string) (Transport, error)
 }

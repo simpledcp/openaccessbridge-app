@@ -18,6 +18,58 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   contract is a codec/config change.
 - **Clears:** firewall variant choice (§9.1), simulator fidelity (§11.1),
   resolver handlers (§5.3), gate G1.
+- **First contact, 2026-12-17 (owner's OK; connect and listen only, nothing sent).**
+  A Christie server on the dev host's LAN accepted a TCP connection on port
+  **4170** from an unregistered address, so **the ACS opens the connection**
+  (Variant A, D6) and the D7 port is right for this family. It spoke first, at
+  once, with one 44-byte KLV message, and closed after 3.0 s without a reply:
+
+      06 0e 2b 34 02 05 01 01 02 07 02 02 00 00 00 00   key (byte 12 = 0x02)
+      83 00 00 18                                       BER length, 24
+      00 00 00 01                                       request id 1
+      00 00 00 00 6b 23 ed be                           int64, the server's clock (Unix s)
+      43 68 72 69 73 74 69 65 20 44 43 53               "Christie DCS"
+
+  It matches an Announce request; the field names are read from the bytes, not
+  from the standard. **Still open:** the reply's layout and every later message.
+  The public notes (ISDCF, Hallikainen 2018) give the order of requests and no
+  byte layouts, so this needs SMPTE ST 430-10 itself or careful trial against a
+  server.
+- **Replying, 2026-12-17 (owner's OK, no audience): not solved.** Key bytes 0-10
+  are checked as soon as the 20-byte header is in (a wrong one closes there);
+  byte 11 (0x03 for the reply is a guess) and the body only once the whole message
+  is in. Every complete reply was closed at once, with no other answer: about 900
+  connections, covering message numbers 0x00-0x23 with one body, and for 0x03
+  some 700 orders and encodings of request id, time, device name, status and
+  status text. A wrong message number and a wrong body look the same, so this
+  gives no more to steer by. Stop guessing: get the standard, or record a working
+  caption device through a relay.
+- **SOLVED for this family, 2026-12-17: a USL caption encoder recorded through a
+  relay.** The message number is key byte **12**, not 11 (byte 11 stays 0x02);
+  even is the server's request, odd is our reply. Integers are big-endian.
+
+  | Number | Message | Request body after the u32 request id |
+  |---|---|---|
+  | 00 / 01 | Announce | int64 clock, device name (rest of the message) |
+  | 02 / 03 | Get New Lease | u32 lease seconds (3600 here) |
+  | 04 / 05 | Get Status (keepalive) | nothing |
+  | 06 / 07 | Set RPL Location | u32 playout id, URL, NUL |
+  | 08 / 09 | Set Output Mode | u8: 0 = disabled (film stopped), 1 = enabled (captioned film playing). There is no other play state |
+  | 0a / 0b | Update Timeline | u32 playout id, int64 position in frames, int64 rate numerator (24), int64 rate denominator (1), u32 extensions length (0). About every 20 s while playing |
+  | 0c / 0d | Terminate Lease | nothing; the server sent it twice, then closed the connection, and the reader reconnected at once |
+
+  Text in a **reply** carries a 4-byte BER length (`83 xx xx xx`). Announce reply:
+  id, the server's clock echoed, name text, u8 status, message text. Every other
+  reply: id, u8 status, message text. Status 0 = accepted; 0x0a was sent while the
+  list was being fetched. The RPL and the timed text are plain XML over HTTP from
+  the server, no login. The reply to Terminate Lease carried status 4.
+  The server can also go silent without closing the connection (it did for six
+  minutes when the film was started), so a quiet link has to be dropped and redialed.
+  The connector is built on this (D51) and ran a whole film on 2026-12-17. The raw
+  recording is on the dev host in `~/.cache/oab-acsp/`, not in the repository.
+  **Still to see:** pause and seek, two films in one playlist, a list with several
+  reels (whether `TimelineOffset` counts frames), encrypted captions, and any other
+  server family.
 
 ### B2. Phase 0B — browser local-appliance reality (real iOS/Android phones) [§13 Phase 0B, OPEN #13]
 - **Needed:** iOS Safari + Android Chrome + desktop Chrome tested against the

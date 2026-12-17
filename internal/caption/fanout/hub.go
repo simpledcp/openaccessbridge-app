@@ -364,6 +364,13 @@ func primarySubtag(tag string) string {
 	return tag
 }
 
+// Status returns the patron-facing status now in force.
+func (h *Hub) Status() model.PatronCaptionStatus {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return model.PatronCaptionStatus(h.status)
+}
+
 // PublishStatus updates the patron-facing status (e.g. waiting/reconnecting/active)
 // and delivers each subscriber its language's merged state.
 func (h *Hub) PublishStatus(status model.PatronCaptionStatus) {

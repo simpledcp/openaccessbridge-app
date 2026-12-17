@@ -44,7 +44,7 @@ func main() {
 		staffIface = flag.String("staff-iface", "", "network port staff open the admin pages on until one is chosen on the setup page (empty: none)")
 		auditorium = flag.String("auditorium", "Auditorium 1", "auditorium identity shown to patrons")
 		socketDir  = flag.String("socket-dir", ipc.DefaultSocketDir(), "loopback socket directory for the media/firewall helpers")
-		demo       = flag.Bool("demo", true, "run a self-advancing in-process ACSP demo (no real server) driving the caption path")
+		demo       = flag.Bool("demo", true, "show demo captions whenever no film supplies any")
 		showVer    = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
@@ -86,8 +86,8 @@ func main() {
 
 	// The caption path — warnings sink (§8.3), resolver, loader, controller and
 	// ACSP machine — built by the one constructor the tests also use, over a
-	// memory-backed fetcher (a real server / Phase 0A wire contract swaps in
-	// behind the same Resolver/Transport seam).
+	// memory-backed fetcher that only the demo show uses: a real server's captions
+	// come over HTTP (captionlink.go).
 	fetcher := &resolver.MemoryFetcher{Files: map[string][]byte{}}
 	stack := newCaptionStack(store, log, hub, ctrl, fetcher, 8<<20)
 	machine := stack.machine
@@ -145,7 +145,7 @@ func main() {
 		DefaultLanguage: "en", PerShowToken: web.RequirePerShowToken(profile),
 	}, web.Deps{
 		Hub: hub, Log: log, Store: store,
-		Languages: func() []web.LangOption { return langOptions(machine.State().AvailableLanguages) },
+		Languages: stack.languages,
 		// The patron audio surface projects this down to availability only; no
 		// device name, level or reason string reaches a patron (§7.2).
 		Audio: sup.media.audio,
@@ -202,9 +202,11 @@ func main() {
 		log.Info(logging.EvStateTransition, logging.Field("phase", "awaiting_first_boot_setup"))
 	}
 
+	var demoShow func(context.Context)
 	if *demo {
-		runACSPDemo(ctx, log, machine, fetcher)
+		demoShow = func(ctx context.Context) { runACSPDemo(ctx, log, machine, fetcher) }
 	}
+	go sup.runCaptionLink(ctx, demoShow)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -232,23 +234,17 @@ func main() {
 
 // runACSPDemo drives the ACSP machine through the canonical sequence and then lets
 // the timing engine self-advance, with periodic lease keepalives and a loop at
-// show end — a realistic end-to-end caption demo with no real server.
+// show end — a realistic end-to-end caption demo with no real server. It returns
+// when ctx ends.
 func runACSPDemo(ctx context.Context, log *logging.Logger, m *acsp.Machine, fetcher *resolver.MemoryFetcher) {
 	const showMS int64 = 60000
-	fetcher.Files["tt_en.xml"] = sim.TimedText("en", []sim.CueSpec{
-		{StartMS: 1000, EndMS: 4000, Text: "Welcome to OpenAccessBridge."},
-		{StartMS: 6000, EndMS: 10000, Text: "Captions are served locally to your phone."},
-		{StartMS: 12000, EndMS: 16000, Text: "[MUSIC PLAYING]"},
-	})
-	fetcher.Files["tt_es.xml"] = sim.TimedText("es-419", []sim.CueSpec{
-		{StartMS: 1000, EndMS: 4000, Text: "Bienvenido a OpenAccessBridge."},
-		{StartMS: 6000, EndMS: 10000, Text: "Los subtítulos se sirven localmente."},
-		{StartMS: 12000, EndMS: 16000, Text: "[MÚSICA]"},
-	})
-	rplBytes := sim.RPL("1", []sim.ReelSpec{{Number: 1, DurationMS: showMS, Resources: []sim.ResSpec{
-		{ID: "res-en", Type: "ClosedCaption", Language: "en", Locator: "tt_en.xml"},
-		{ID: "res-es", Type: "ClosedCaption", Language: "es-419", Locator: "tt_es.xml"},
-	}}})
+	var tracks []sim.ResSpec
+	for _, d := range demoCaptions {
+		file := "tt_" + d.language + ".xml"
+		fetcher.Files[file] = sim.TimedText(d.language, d.cues)
+		tracks = append(tracks, sim.ResSpec{ID: "res-" + d.language, Type: "ClosedCaption", Language: d.language, Locator: file})
+	}
+	rplBytes := sim.RPL("1", []sim.ReelSpec{{Number: 1, DurationMS: showMS, Resources: tracks}})
 
 	m.Connected()
 	m.Handle(sim.Announce("demo-server", "Auditorium 1", ""))
@@ -258,30 +254,28 @@ func runACSPDemo(ctx context.Context, log *logging.Logger, m *acsp.Machine, fetc
 	m.Handle(sim.SetOutputMode(true))
 	log.Info(logging.EvStateTransition, logging.Field("phase", "demo_acsp_playing"))
 
-	go func() {
-		tick := time.NewTicker(1 * time.Second)
-		defer tick.Stop()
-		var elapsed int64
-		var sinceKeepalive int64
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				m.Tick()
-				elapsed += 1000
-				sinceKeepalive += 1000
-				if sinceKeepalive >= 10000 { // lease keepalive at well under half-lease
-					m.Handle(sim.Status(30000))
-					sinceKeepalive = 0
-				}
-				if elapsed >= showMS { // loop the demo show
-					elapsed = 0
-					m.Handle(sim.UpdateTimeline(0, "1", acsp.PlayPlaying))
-				}
+	tick := time.NewTicker(1 * time.Second)
+	defer tick.Stop()
+	var elapsed int64
+	var sinceKeepalive int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			m.Tick()
+			elapsed += 1000
+			sinceKeepalive += 1000
+			if sinceKeepalive >= 10000 { // lease keepalive at well under half-lease
+				m.Handle(sim.Status(30000))
+				sinceKeepalive = 0
+			}
+			if elapsed >= showMS { // loop the demo show
+				elapsed = 0
+				m.Handle(sim.UpdateTimeline(0, "1", acsp.PlayPlaying))
 			}
 		}
-	}()
+	}
 }
 
 // captionMachineOptions builds the ACSP machine's configuration from the stored
