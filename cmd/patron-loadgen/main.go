@@ -119,9 +119,22 @@ func run(ctx context.Context, cfg *config, stderr io.Writer) (*report, error) {
 	return r.execute(ctx), nil
 }
 
+// lockedWriter serialises the progress output: the sampler writes its lines while
+// the main goroutine announces the run's stages.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 func newRunner(cfg *config, stderr io.Writer) (*runner, error) {
 	r := &runner{
-		cfg: cfg, stderr: stderr, host: readHostInfo(),
+		cfg: cfg, stderr: &lockedWriter{w: stderr}, host: readHostInfo(),
 		aAgg: newAudioAgg(), cAgg: newCaptionAgg(), pages: newPageAgg(), pionLogs: &pionLogCounter{n: counts{}},
 		streams: map[string]*streamState{}, flagged: map[string]bool{},
 		minRecvHold: -1, minSubHold: -1,
