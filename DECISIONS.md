@@ -2449,3 +2449,43 @@ was back 10 seconds after the end. At the start the server reports position 0 tw
 
 **Not shown.** The "still to see" list in B1, the new rule on an appliance with the
 ruleset loaded, or a server that opens the connection itself (refused for now).
+
+## D52 — Staff and patrons may share a network port, if somebody agrees to it (§8.4)
+
+**Decided 2026-12-17.** Owner: the admin and customer pages have to be able to run
+on one interface, with a warning. Boxes have two ports at most, so D50's third port
+does not exist. This overrides §8.4, which forbids it in the Patron-Facing and
+Low-Cost Replacement profiles, and allows administration there only while patrons
+are not served.
+
+1. The setup page allows it in every profile, once a box under the warning is
+   ticked. The agreement is for that choice of ports and ends when they change.
+2. The password is then the only boundary, so the admin pages do not open on the
+   patrons' port until one exists. Wrong guesses are limited as before (D50). It
+   crosses the patron network unencrypted (D12), which the warnings say.
+3. The dashboard warns for as long as it lasts, and the pre-show sheet shows the
+   check as failed. Neither blocks: it was chosen. Admin pages that reach patrons by
+   a bind address, which nobody chose on the page, still block.
+4. Moving staff off the shared port keeps it open until the new one is proven.
+5. The theater port is still refused for staff unless it is the patrons' too (D53).
+6. The setup page also offers a VPN that is up.
+
+## D53 — One network port for everything, if somebody agrees to it (§9.1)
+
+**Decided 2026-12-17.** Owner: some boxes have one port. The theater and patron zones
+are then the same network, which §9.1 forbids in every profile.
+
+1. The setup page allows it once a box under its own warning is ticked. A box with a
+   single port has it filled in for all three jobs. The agreement ends when the
+   ports are separated again.
+2. What is lost: phones and the cinema server are on one network, and their traffic to
+   each other never passes through this box. Only the access point can keep them
+   apart (a guest network that reaches nothing but this box). The setup page, the
+   dashboard and the pre-show sheet say so, and the sheet adds a step: try the
+   cinema server's address from a phone.
+3. What is kept: nothing is forwarded, every chain denies by default, and this box
+   itself talks to the configured cinema server only.
+4. Two DIFFERENT ports that turn out to be on one network still block. Nobody chose
+   that.
+5. A VLAN is still better where the switch and access point can do it: it counts as a
+   second port.

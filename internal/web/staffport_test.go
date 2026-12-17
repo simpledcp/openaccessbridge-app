@@ -376,3 +376,144 @@ func TestAnotherWebsiteCannotChangeSettings(t *testing.T) {
 		}
 	}
 }
+
+func (r *staffRig) share(via, theater, client, staff string) (int, string) {
+	return r.do(via, "POST", "/api/admin/setup/network", map[string]any{
+		"theaterIface": theater, "clientIface": client, "staffIface": staff, "staffSharesPatronPort": true}, "booth-password")
+}
+
+// D52: a box with no port to spare. It has to be agreed to, and needs a password.
+func TestStaffCanShareThePatronPortWhenAgreed(t *testing.T) {
+	r := newStaffRig(t)
+	if code, body := r.share("eth2", "eth0", "eth1", "eth1"); code != http.StatusBadRequest || !strings.Contains(body, "password in step 1") {
+		t.Fatalf("shared without a password: %d %q", code, body)
+	}
+	r.credential()
+	if code, body := r.assign("eth2", "eth0", "eth1", "eth1"); code != http.StatusBadRequest || !strings.Contains(body, "tick the box") {
+		t.Fatalf("shared without agreement: %d %q", code, body)
+	}
+	if code, body := r.share("eth2", "eth1", "eth0", "eth1"); code != http.StatusBadRequest || !strings.Contains(body, "cinema server port") {
+		t.Fatalf("the box must not allow the theater port: %d %q", code, body)
+	}
+	if code, body := r.share("eth2", "eth0", "eth1", "eth1"); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, _ := r.do("eth1", "GET", "/admin", nil, ""); code != http.StatusUnauthorized {
+		t.Errorf("a patron's phone without the password: %d", code)
+	}
+	if !r.reachable("eth1") {
+		t.Fatal("staff cannot get in on the shared port")
+	}
+	st := r.staff.Status()
+	if !st.OnPatronPort || st.URL != "http://192.168.1.1:8443/admin" || st.Problem != "" || st.Previous != "" {
+		t.Errorf("status %+v", st)
+	}
+
+	// Saving again from the shared port works, and so does moving off it: it stays
+	// open until the new port is proven, then closes.
+	if code, body := r.share("eth1", "eth0", "eth1", "eth1"); code != http.StatusOK {
+		t.Fatalf("saving again: %d %s", code, body)
+	}
+	if code, body := r.assign("eth1", "eth0", "eth1", "eth3"); code != http.StatusOK {
+		t.Fatalf("moving off: %d %s", code, body)
+	}
+	if !r.reachable("eth1") || !r.staff.Status().OnPatronPort {
+		t.Fatal("the shared port closed before the new one was tried")
+	}
+	// A second thought before that must not lock anybody out either.
+	if code, body := r.assign("eth1", "eth0", "eth1", "eth2"); code != http.StatusOK || !r.reachable("eth1") {
+		t.Fatalf("second move: %d %s", code, body)
+	}
+	if !r.reachable("eth2") || r.reachable("eth1") || r.staff.Status().OnPatronPort {
+		t.Fatal("the patrons' port still has the admin pages")
+	}
+	// The agreement ended with it.
+	if code, _ := r.assign("eth2", "eth0", "eth1", "eth1"); code != http.StatusBadRequest {
+		t.Errorf("shared again without asking: %d", code)
+	}
+}
+
+// A two-port box set up over its patron port, with nothing typed on the box.
+func TestTwoPortBoxIsSetUpOverThePortItWillShare(t *testing.T) {
+	r := newStaffRig(t)
+	r.staff.opts.Default = "eth1"
+	r.staff.Reconcile()
+	if code, body := r.do("eth1", "POST", "/api/admin/setup/credentials",
+		map[string]string{"username": "booth", "password": "booth-password"}, ""); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, body := r.share("eth1", "eth0", "eth1", "eth1"); code != http.StatusOK || !r.reachable("eth1") {
+		t.Fatalf("%d %s", code, body)
+	}
+	_, body := r.do("eth1", "GET", "/api/admin/setup/ports", nil, "booth-password")
+	if !strings.Contains(body, `"shared":true`) {
+		t.Errorf("the page is not told of the agreement: %s", body)
+	}
+}
+
+func (r *staffRig) choose(via, theater, client, staff string, share, one bool) (int, string) {
+	return r.do(via, "POST", "/api/admin/setup/network", map[string]any{"theaterIface": theater, "clientIface": client,
+		"staffIface": staff, "staffSharesPatronPort": share, "onePort": one}, "booth-password")
+}
+
+// D53: a box with one port, set up through that port and by nobody but its owner.
+func TestOnePortForEverythingWhenAgreed(t *testing.T) {
+	r := newStaffRig(t)
+	r.mu.Lock()
+	r.ports = r.ports[:1]
+	r.mu.Unlock()
+	r.staff.opts.Default = "eth0"
+	r.staff.Reconcile()
+	if code, body := r.choose("eth0", "eth0", "eth0", "eth0", true, true); code != http.StatusBadRequest || !strings.Contains(body, "password in step 1") {
+		t.Fatalf("without a password: %d %q", code, body)
+	}
+	r.credential()
+	if code, body := r.choose("eth0", "eth0", "eth0", "eth0", true, false); code != http.StatusBadRequest || !strings.Contains(body, "tick the box") {
+		t.Fatalf("without agreement: %d %q", code, body)
+	}
+	if code, body := r.choose("eth0", "eth0", "eth0", "eth0", true, true); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if st := r.staff.Status(); !r.reachable("eth0") || !st.OnPatronPort || st.OnTheaterPort || st.Problem != "" {
+		t.Fatalf("status %+v", st)
+	}
+	if v, _, _ := r.store.GetSetting(config.SettingOnePort); v != "true" {
+		t.Error("the agreement was not kept")
+	}
+
+	// A second adapter is plugged in later. Moving patrons and staff to it withdraws
+	// the agreement, and the old port stays open until the new one is proven.
+	r.mu.Lock()
+	r.ports = append(r.ports, staffPort("eth1", "192.168.1.1/24"))
+	r.mu.Unlock()
+	if code, body := r.choose("eth0", "eth0", "eth1", "eth1", true, false); code != http.StatusOK {
+		t.Fatalf("moving: %d %s", code, body)
+	}
+	if v, _, _ := r.store.GetSetting(config.SettingOnePort); v == "true" {
+		t.Error("the agreement outlived the choice")
+	}
+	if !r.reachable("eth0") || !r.staff.Status().OnTheaterPort {
+		t.Fatal("the old port closed before the new one was tried")
+	}
+	if !r.reachable("eth1") || r.reachable("eth0") || r.staff.Status().OnTheaterPort {
+		t.Error("the admin pages stayed on the cinema server port")
+	}
+}
+
+// A port waiting to be retired is closed at once when it becomes the patrons'.
+func TestAPendingPortGivenToPatronsCloses(t *testing.T) {
+	r := newStaffRig(t)
+	r.credential()
+	r.assign("eth2", "eth0", "eth1", "eth3")
+	ts := httptest.NewServer(r.srv.AdminHandler())
+	defer ts.Close()
+	r.mu.Lock()
+	r.addr["console"] = ts.Listener.Addr().String()
+	r.mu.Unlock()
+	if code, body := r.assign("console", "eth0", "eth2", "eth3"); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if r.reachable("eth2") {
+		t.Error("the admin pages are on the patrons' port and nobody agreed to it")
+	}
+}

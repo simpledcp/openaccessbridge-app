@@ -7,7 +7,10 @@
   <link rel="stylesheet" href="/static/admin.css">
 </head>
 <body>
-  <h1>OpenAccessBridge First-Boot Setup</h1>
+  <header class="head topline">
+    <h1>OpenAccessBridge Setup</h1>
+    <nav><a class="button quiet" href="/admin">← Dashboard</a></nav>
+  </header>
   <p id="expiry" class="muted"></p>
 
   <ol id="wizard">
@@ -30,8 +33,24 @@
         <label for="net-staff">Staff (these admin pages)</label>
         <select id="net-staff"></select>
       </div>
-      <p class="muted">Staff can open these pages from a computer on the staff port. Patrons never can.
-        Use a wired staff network: the password is not encrypted on its way to this box.</p>
+      <p class="muted">Staff can open these pages from a computer on the staff port. If this box has no port
+        to spare, choose the same one twice. If it has only one, choose it for everything.
+        The password is not encrypted on its way to this box, so a wired staff network is best.</p>
+      <div id="one-box" class="share" hidden>
+        <p class="warn-text"><strong>⚠ Patrons would be on the same network as the cinema server.</strong>
+          This box cannot keep their phones away from the server or the projector; only your Wi‑Fi access point can.
+          Set its guest network so that phones can reach nothing except this box, then try it with a phone.
+          Use a second port for patrons if you can.</p>
+        <p class="warn-text" id="one-staff">They could also open the sign-in page for these admin pages, and your
+          password would be all that keeps them out. Use a long one.</p>
+        <label><input type="checkbox" id="net-one"> I understand. Let everything share one port.</label>
+      </div>
+      <div id="share-box" class="share" hidden>
+        <p class="warn-text"><strong>⚠ Staff and patrons would share this port.</strong>
+          Anybody on the patron network could then open the sign-in page, and your password would be all that
+          keeps them out. Use a long password, and a Wi‑Fi network that has a password of its own.</p>
+        <label><input type="checkbox" id="net-share"> I understand. Let staff and patrons share this port.</label>
+      </div>
       <p id="staff-state" role="status"></p>
       <button id="net-save">Save</button>
       <span class="status" data-step="network"></span>

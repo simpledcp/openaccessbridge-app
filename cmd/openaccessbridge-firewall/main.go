@@ -224,6 +224,7 @@ func (h *helper) verifyConfig(f model.PostureFacts) verify.Config {
 		Profile:                  f.Profile,
 		TheaterIface:             f.TheaterIface,
 		ClientIface:              f.ClientIface,
+		OnePort:                  f.OnePort,
 		TheaterAllowlist:         f.TheaterAllowlist,
 		AdminReachableFromPatron: f.AdminReachableFromPatron,
 		DefaultCredentials:       f.DefaultCredentials,

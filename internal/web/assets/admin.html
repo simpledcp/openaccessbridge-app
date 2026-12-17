@@ -7,15 +7,21 @@
   <link rel="stylesheet" href="/static/admin.css">
 </head>
 <body>
+  <header class="head topline">
+    <div>
+      <h1>OpenAccessBridge <span class="room" id="room"></span></h1>
+      <p class="muted" id="profile-line">&nbsp;</p>
+    </div>
+    <nav>
+      <a class="button" href="/admin/setup">Setup</a>
+      <a class="button quiet" href="/admin/calibrate">Audio input</a>
+    </nav>
+  </header>
+
   <!-- §8.4: admin reachable over the patron network exists ONLY in Lab and Booth
        Diagnostic and ONLY behind a prominent warning banner. The deploy profile
        carries WarningBanner for exactly this; this element is where it lands. -->
   <div id="deploy-banner" class="banner deploy" hidden></div>
-
-  <header class="head">
-    <h1>OpenAccessBridge <span class="room" id="room"></span></h1>
-    <p class="muted" id="profile-line">&nbsp;</p>
-  </header>
 
   <!-- §8.3: the dashboard must SHOUT, not whisper. -->
   <div id="warning-banner" class="banner" hidden></div>
@@ -36,75 +42,12 @@
     </div>
   </section>
 
-  <!-- The §8.2 rows, grouped the way a booth tech reads them. -->
+  <h2 class="group">For this show</h2>
   <section class="tiles">
-    <div class="tile">
-      <h2>Caption path</h2>
-      <dl id="caption-detail"></dl>
-    </div>
-    <div class="tile">
-      <h2>Cinema server <span class="tag" id="identity-tag"></span></h2>
-      <dl id="server-detail"></dl>
-    </div>
-    <div class="tile">
-      <h2>Audio streams</h2>
-      <div id="audio-detail"></div>
-    </div>
-    <div class="tile">
-      <h2>Network &amp; security</h2>
-      <dl id="net-detail"></dl>
-    </div>
-    <div class="tile">
-      <h2>Processes <span class="muted small">(§3.5)</span></h2>
-      <dl id="process-detail"></dl>
-    </div>
-    <div class="tile">
-      <h2>Appliance <span class="muted small">(§10.8)</span></h2>
-      <dl id="version-detail"></dl>
-    </div>
-    <!-- §9.4 signed offline updates. Verify-only on this image: there are no A/B
-         slots to install into, and the page says so rather than offering a
-         button that cannot work. -->
-    <div class="tile">
-      <h2>Software updates <span class="muted small">(§9.4)</span></h2>
-      <dl id="update-detail"></dl>
-      <p class="muted small" id="update-note"></p>
-    </div>
-    <!-- §9.4 support mode: the only way back in once SSH is off, so the state of
-         that way in is spelled out rather than shown as a toggle. -->
-    <div class="tile">
-      <h2>Support session <span class="muted small">(§9.4)</span></h2>
-      <dl id="support-detail"></dl>
-      <p class="muted small" id="support-note"></p>
-      <div class="session-actions">
-        <input type="text" id="support-reason" placeholder="Reason (recorded, required)" maxlength="200">
-        <button type="button" id="support-open">Open a support window</button>
-        <button type="button" id="support-close">Close it</button>
-      </div>
-      <dl id="support-trail"></dl>
-    </div>
-    <!-- §11.5 staff pre-show gate. The printable form is the one that matters:
-         it goes in a binder and survives the appliance being what is broken. -->
-    <div class="tile">
-      <h2>Pre-show checklist <span class="muted small">(§11.5)</span></h2>
-      <p id="checklist-summary" class="muted"></p>
-      <dl id="checklist-detail"></dl>
-      <p><a id="checklist-print" href="/api/admin/preshow?format=text" target="_blank" rel="noopener">Printable sheet for the booth →</a></p>
-    </div>
-    <!-- §9.5 patron Wi-Fi onboarding: a SECOND code, printed beside the show's.
-         One code cannot be both a network join and a URL. -->
-    <div class="tile">
-      <h2>Patron Wi-Fi code <span class="muted small">(§9.5)</span></h2>
-      <div id="wifi-qr-wrap" hidden>
-        <img id="wifi-qr" alt="QR code a patron scans to join the patron Wi-Fi" width="244" height="244">
-      </div>
-      <dl id="wifi-detail"></dl>
-      <p class="muted small" id="wifi-note"></p>
-    </div>
     <!-- §10.4 per-show patron access. The QR is a bearer credential for the
          show, which is why it only ever appears on this listener (§8.4). -->
     <div class="tile">
-      <h2>This show's patron access <span class="muted small">(§10.4)</span></h2>
+      <h2>This show's patron access</h2>
       <div id="session-qr-wrap" hidden>
         <img id="session-qr" alt="QR code a patron scans to join this show" width="244" height="244">
       </div>
@@ -115,10 +58,97 @@
       </div>
       <p class="muted small" id="session-note"></p>
     </div>
+    <!-- §9.5 patron Wi-Fi onboarding: a SECOND code, printed beside the show's.
+         One code cannot be both a network join and a URL. -->
+    <div class="tile">
+      <h2>Patron Wi-Fi code</h2>
+      <div id="wifi-qr-wrap" hidden>
+        <img id="wifi-qr" alt="QR code a patron scans to join the patron Wi-Fi" width="244" height="244">
+      </div>
+      <dl id="wifi-detail"></dl>
+      <p class="muted small" id="wifi-note"></p>
+    </div>
+  </section>
+
+  <!-- §11.5 staff pre-show gate, the width of the page: its entries are sentences,
+       and in a narrow card they ran to tens of thousands of pixels. The printable
+       form is the one that matters: it goes in a binder and survives the appliance
+       being what is broken. -->
+  <section class="tile checklist">
+    <div class="topline">
+      <h2>Pre-show checklist</h2>
+      <a class="button quiet" id="checklist-print" href="/api/admin/preshow?format=text" target="_blank" rel="noopener">Print</a>
+    </div>
+    <p id="checklist-summary" class="muted"></p>
+    <details>
+      <summary id="checklist-attention-title">Needs attention</summary>
+      <ul class="checks" id="checklist-attention"></ul>
+    </details>
+    <details>
+      <summary id="checklist-staff-title">For you to check</summary>
+      <ul class="checks" id="checklist-staff"></ul>
+    </details>
+    <details>
+      <summary id="checklist-passed-title">Passed</summary>
+      <ul class="checks" id="checklist-passed"></ul>
+    </details>
+  </section>
+
+  <!-- The §8.2 rows, grouped the way a booth tech reads them. -->
+  <h2 class="group">Right now</h2>
+  <section class="tiles">
+    <div class="tile">
+      <h2>Caption path</h2>
+      <dl id="caption-detail"></dl>
+    </div>
+    <div class="tile">
+      <h2>Cinema server <span class="tag" id="identity-tag"></span></h2>
+      <dl id="server-detail"></dl>
+    </div>
+    <div class="tile wide">
+      <h2>Audio streams</h2>
+      <div id="audio-detail"></div>
+    </div>
+  </section>
+
+  <h2 class="group">This box</h2>
+  <section class="tiles packed">
+    <div class="tile">
+      <h2>Network &amp; security</h2>
+      <dl id="net-detail"></dl>
+    </div>
+    <div class="tile">
+      <h2>Processes</h2>
+      <dl id="process-detail"></dl>
+    </div>
+    <div class="tile">
+      <h2>Appliance</h2>
+      <dl id="version-detail"></dl>
+    </div>
+    <!-- §9.4 signed offline updates. Verify-only on this image: there are no A/B
+         slots to install into, and the page says so rather than offering a
+         button that cannot work. -->
+    <div class="tile">
+      <h2>Software updates</h2>
+      <dl id="update-detail"></dl>
+      <p class="muted small" id="update-note"></p>
+    </div>
+    <!-- §9.4 support mode: the only way back in once SSH is off, so the state of
+         that way in is spelled out rather than shown as a toggle. -->
+    <div class="tile">
+      <h2>Support session</h2>
+      <dl id="support-detail"></dl>
+      <p class="muted small" id="support-note"></p>
+      <div class="session-actions">
+        <input type="text" id="support-reason" placeholder="Reason (recorded, required)" maxlength="200">
+        <button type="button" id="support-open">Open a support window</button>
+        <button type="button" id="support-close">Close it</button>
+      </div>
+      <dl id="support-trail"></dl>
+    </div>
   </section>
 
   <footer class="foot">
-    <a href="/admin/setup">Setup: network ports, cinema server, profile →</a>
     <span class="muted small" id="refreshed">&nbsp;</span>
   </footer>
 

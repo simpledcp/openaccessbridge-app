@@ -22,6 +22,9 @@ type Port struct {
 	// entry changes is how an installer tells two identical sockets apart.
 	Connected bool `json:"connected"`
 	Wireless  bool `json:"wireless"`
+	// VPN reports a tunnel with an address. It is no socket, but a technician who
+	// reaches the box through one can be served on it.
+	VPN bool `json:"vpn"`
 	// Addresses are the IPv4 addresses on the port, with their networks.
 	Addresses []string `json:"addresses"`
 
@@ -53,10 +56,10 @@ const sysClassNet = "/sys/class/net"
 
 // List returns the ports that could carry a network, by name.
 //
-// Software-only interfaces (container links, VPN tunnels) are left out when the
-// machine has real ports: they are not sockets anybody can plug a cable into. A
-// VLAN on a real port is kept, since it is how a box with two sockets is given a
-// third network.
+// Software-only interfaces (container links) are left out when the machine has real
+// ports: they are not sockets anybody can plug a cable into. A VLAN on a real port
+// is kept, since it is how a box with two sockets is given a third network, and so
+// is a VPN that is up.
 func List() ([]Port, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -83,8 +86,9 @@ func List() ([]Port, error) {
 				}
 			}
 		}
+		p.VPN = i.Flags&net.FlagPointToPoint != 0 && i.Flags&net.FlagUp != 0 && p.IPv4() != nil
 		all = append(all, p)
-		if exists(filepath.Join(dir, "device")) || hasLower(dir) {
+		if p.VPN || exists(filepath.Join(dir, "device")) || hasLower(dir) {
 			real = append(real, p)
 		}
 	}

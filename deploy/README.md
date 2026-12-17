@@ -1,7 +1,7 @@
 # OpenAccessBridge deployment
 
 OpenAccessBridge ships as **three supervised processes** on an appliance
-with two network ports, or three with a staff port (buildplan §3.5, §4, §8.4). This directory holds the two ways of running them — the
+with one or two network ports (buildplan §3.5, §4; D52, D53). This directory holds the two ways of running them — the
 systemd units (`systemd/`) for a native install and the container packaging
 (`docker/`) — plus the deployment-profile descriptors (`internal/deploy`).
 
@@ -158,10 +158,21 @@ OAB_STAFF_IFACE=enp3s0
 After that it is chosen on the setup page with the other two ports, and the
 dashboard shows the address to type. What to know about it:
 
-- It has to be a port of its own, on a network of its own with its own address
-  range. The patron port and the cinema server port are refused, and so is a port
-  that shares a network with either. If a cable is later moved to the patrons'
+- It is best a port of its own, on a network of its own with its own address
+  range. The cinema server port is refused, and so is a port
+  that shares a network with it or with the patrons. If a cable is later moved to the patrons'
   network, the pages close within about 15 s and reopen when it is moved back.
+- **A box with two ports** can put staff and patrons on one (D52). Set
+  `OAB_STAFF_IFACE` to the patron port while building it. On the setup page create
+  the password first, then choose that port for both and tick the box. Anybody on
+  the patron network can then open the sign-in page, and the dashboard keeps saying
+  so. Until the password exists, so can anybody create it: do it before patrons can
+  join.
+- **A box with one port** can use it for everything (D53). Set `OAB_STAFF_IFACE` to
+  it while building the box, then tick the box under the warning on the setup page.
+  Phones then share a network with the cinema server, and only the access point can
+  keep them apart: use a guest network that reaches nothing but this appliance.
+- A VPN that is up is offered too, for a technician who reaches the box that way.
 - A VLAN on an existing port counts as a port, for a box with only two sockets.
 - Moving it locks nobody out: the old port stays open until somebody has signed
   in through the new one.

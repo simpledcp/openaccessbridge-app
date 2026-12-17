@@ -65,6 +65,8 @@ type Deploy struct {
 	// profile's requirement, and Lab and Booth Diagnostic have no such
 	// requirement, so it reads "isolated" in precisely the case §8.4 exists for.
 	AdminOnPatronNet model.Tri
+	// OnePort: the cinema server and the patrons share a port, by choice (D53).
+	OnePort bool
 	// StaffPort is how staff reach the admin pages over the network (D50).
 	StaffPort model.StaffPortStatus
 }
@@ -182,6 +184,7 @@ func Assemble(in Inputs) model.SystemReadiness {
 		DeploymentBanner:  deploymentBanner(in.Deploy),
 		AdminOnPatronNet:  in.Deploy.AdminOnPatronNet,
 		StaffPort:         in.Deploy.StaffPort,
+		OnePort:           in.Deploy.OnePort,
 
 		ServerConnected:      model.TriOf(in.Link.ServerConnected()),
 		Timeline:             in.Timeline,
@@ -218,6 +221,16 @@ func Assemble(in Inputs) model.SystemReadiness {
 			Message: "Staff cannot open these pages from the booth network. " + sp.Problem,
 		})
 	}
+	if in.Deploy.StaffPort.OnPatronPort {
+		// Not critical: it was chosen, with this said at the time, and a critical
+		// warning would keep setup from finishing.
+		warnings = append(warnings, model.Warning{
+			Code: model.WarnAdminOnPatronNet, Severity: model.SeverityWarning,
+			Message: "Staff and patrons share a network port, so anybody on the patron network can open the sign-in page. " +
+				"The admin password is all that keeps them out, and it is not encrypted on the way: use a long one, " +
+				"and a Wi-Fi network with a password.",
+		})
+	}
 	r.Warnings = warnings
 	return r
 }
@@ -239,6 +252,9 @@ func deploymentBanner(d Deploy) string {
 	title := d.Title
 	if title == "" {
 		title = string(d.Profile)
+	}
+	if d.StaffPort.OnPatronPort {
+		return title + " profile: diagnostic posture, not a public install. Staff and patrons share a network port."
 	}
 	if d.AdminOnPatronNet == model.TriYes {
 		return title + " profile: the admin surface is reachable from the PATRON network. " +

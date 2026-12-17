@@ -219,6 +219,7 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	hasDefault, _ := s.store.HasDefaultCredential()
 	sshOn, _, _ := s.store.GetSetting(config.SettingSSHEnabled)
 	rep := s.firewall.verifyPosture(model.PostureFacts{
+		OnePort:                  s.onePort(),
 		Profile:                  s.profile,
 		TheaterIface:             theater,
 		ClientIface:              client,
@@ -266,16 +267,25 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	s.recordReadiness(s.buildStatus(rep), rep)
 }
 
+// onePort reports that the cinema server and the patrons share a port, as somebody
+// agreed on the setup page (D53).
+func (s *supervisor) onePort() bool {
+	v, _, _ := s.store.GetSetting(config.SettingOnePort)
+	return v == "true"
+}
+
 // derivedFirewallConfig is the ruleset this appliance's configuration and live
 // state imply. It is a method rather than an expression inside reconcile so a
 // test can ask what would be applied without a firewall helper to apply it to —
 // the §9.4 support window is a rule that must appear and disappear with the
 // window, and that is exactly the kind of wiring that is easy to leave out.
 func (s *supervisor) derivedFirewallConfig(theater, client string, aud model.AuditoriumProfile, adminOnClient bool) firewall.Config {
+	staff := s.staff.Status()
 	return firewall.ConfigFromInputs(firewall.Inputs{
 		Profile: s.profile, TheaterIface: theater, ClientIface: client,
 		Auditorium: aud, AdminOnClientIface: adminOnClient,
-		StaffIfaces: s.staff.FirewallInterfaces(),
+		StaffIfaces: s.staff.FirewallInterfaces(), StaffOnPatronPort: staff.OnPatronPort,
+		StaffOnTheaterPort: staff.OnTheaterPort, OnePort: s.onePort(),
 		// §9.4: nil unless a session is open right now. Egress() re-checks the
 		// deadline, so a window whose time has passed contributes no rule even if
 		// this pass beat the manager's expiry timer to it.
@@ -338,9 +348,10 @@ func (s *supervisor) buildStatus(rep verify.Report) model.SystemReadiness {
 			// process is serving on. verify.Report.AdminIsolated cannot stand in
 			// for it: it answers "does this meet the profile's requirement", and
 			// Lab and Booth Diagnostic impose none.
-			// The staff port cannot make it true: it closes on the patrons' network.
-			AdminOnPatronNet: model.TriOf(web.AdminReachableFromPatron(s.patronBind, s.adminBind)),
+			// The staff port makes it true only where that was chosen (D52).
+			AdminOnPatronNet: model.TriOf(web.AdminReachableFromPatron(s.patronBind, s.adminBind) || s.staff.Status().OnPatronPort),
 			StaffPort:        s.staff.Status(),
+			OnePort:          s.onePort(),
 		},
 		// D27: the media peer's own account of what it offered the last patron.
 		// It is a MEASUREMENT taken in the other process, so core passes it

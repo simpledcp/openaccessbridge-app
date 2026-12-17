@@ -35,3 +35,41 @@ func TestStaffPortRule(t *testing.T) {
 		}
 	}
 }
+
+func TestStaffOnThePatronPort(t *testing.T) {
+	in := Inputs{
+		Profile: model.ProfilePatronFacing, TheaterIface: "eth0", ClientIface: "eth1",
+		Auditorium:  model.AuditoriumProfile{CinemaServerIP: "10.10.20.15"},
+		StaffIfaces: []string{"eth1"}, StaffOnPatronPort: true,
+	}
+	rules, err := Generate(ConfigFromInputs(in))
+	if err != nil || strings.Count(rules, "8443") != 1 || !strings.Contains(rules, `iifname "eth1" tcp dport 8443 accept`) {
+		t.Errorf("%v:\n%s", err, rules)
+	}
+	in.StaffIfaces = []string{"eth0"}
+	if _, err := Generate(ConfigFromInputs(in)); err == nil {
+		t.Error("the theater port must be refused all the same")
+	}
+}
+
+func TestOnePortForEverything(t *testing.T) {
+	in := Inputs{
+		Profile: model.ProfilePatronFacing, TheaterIface: "eth0", ClientIface: "eth0",
+		Auditorium:  model.AuditoriumProfile{CinemaServerIP: "10.10.20.15"},
+		StaffIfaces: []string{"eth0"}, StaffOnPatronPort: true,
+	}
+	if _, err := Generate(ConfigFromInputs(in)); err == nil {
+		t.Fatal("one port without agreement must be refused")
+	}
+	in.OnePort = true
+	rules, err := Generate(ConfigFromInputs(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, forward, _ := strings.Cut(rules, "chain forward {"); strings.Contains(strings.Split(forward, "}")[0], " accept\n") {
+		t.Errorf("sharing a port must not forward anything:\n%s", rules)
+	}
+	if strings.Count(rules, "policy drop") != 3 {
+		t.Errorf("every chain still denies by default:\n%s", rules)
+	}
+}

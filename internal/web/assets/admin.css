@@ -71,10 +71,17 @@ h2 { font-size: 0.95rem; margin: 0 0 0.5rem; letter-spacing: 0.02em; text-transf
 .bigverdict.bad .value { color: var(--bad); }
 
 /* --- §8.2 fact rows --- */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0.9rem; align-items: start; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 0.9rem; align-items: start; }
+/* For more cards than fit one row: they differ a lot in height, and a grid row is
+ * as tall as its tallest card. */
+.tiles.packed { display: block; columns: 22rem; column-gap: 0.9rem; }
+.tiles.packed .tile { break-inside: avoid; margin: 0 0 0.9rem; }
+.group { margin: 1.4rem 0 0.6rem; font-size: 1.05rem; color: var(--ink); text-transform: none; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0.85rem 1rem; }
 
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.9rem; margin: 0; }
+/* The label column is capped: sized to its content, one long label leaves the
+ * answers a column a letter wide. */
+dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0.3rem 0.9rem; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 dd.ok { color: var(--ok); }
@@ -91,8 +98,8 @@ dd .note { display: block; font-weight: 400; font-size: 0.8rem; color: var(--mut
 .tag.warn { background: var(--warn-dim); color: var(--warn); }
 .tag.unknown { background: var(--unknown-dim); color: var(--unknown); }
 
-.audio-row { padding: 0.55rem 0; border-top: 1px solid var(--line); }
-.audio-row:first-child { border-top: none; padding-top: 0; }
+.tile.wide { grid-column: 1 / -1; }
+#audio-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 1rem 2rem; align-items: start; }
 .audio-row .name { font-weight: 700; margin-right: 0.4rem; }
 /* A second tag in the head row is the synthetic-source marker; it must sit
  * clear of the quality verdict rather than crowding it (§8.2). */
@@ -102,6 +109,28 @@ dd .note { display: block; font-weight: 400; font-size: 0.8rem; color: var(--mut
 
 .foot { margin-top: 1.2rem; display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap; }
 
+/* --- top bar and link buttons --- */
+.topline { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; justify-content: space-between; }
+.topline h2 { margin: 0; }
+.topline nav { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.button {
+  display: inline-block; padding: 0.55em 1.3em; border-radius: 8px; border: 1px solid #2f6fe4;
+  background: #2f6fe4; color: #fff; font-weight: 700; text-decoration: none;
+}
+.button:hover { background: #4580ee; }
+.button.quiet { background: transparent; border-color: #454c59; color: var(--ink); font-weight: 600; }
+.button.quiet:hover { background: var(--unknown-dim); }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid #7fb2ff; outline-offset: 2px; }
+
+/* --- §11.5 checklist --- */
+.checklist { margin-top: 0.9rem; }
+.checklist #checklist-summary { margin: 0.5rem 0; }
+.checklist summary { cursor: pointer; font-weight: 700; padding: 0.4rem 0; }
+.checks { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.6rem; grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr)); }
+.checks li { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem 0.75rem; }
+.checks strong { display: block; margin-top: 0.35rem; }
+.checks p { margin: 0.25rem 0 0; font-size: 0.85rem; }
+
 /* Setup wizard (served from the same stylesheet). */
 #wizard { list-style: none; padding: 0; }
 #wizard li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
@@ -110,6 +139,8 @@ button { background: #2f6fe4; color: #fff; border: none; cursor: pointer; }
 .ports { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3rem 0.9rem; align-items: center; max-width: 46rem; }
 .ports select { width: 100%; margin: 0; }
 @media (max-width: 34rem) { .ports { grid-template-columns: minmax(0, 1fr); } }
+.share label { display: block; margin: 0.4rem 0 0.8rem; }
+.share input { width: auto; margin: 0 0.4rem 0 0; }
 .warn-text { color: var(--warn); }
 .status { font-weight: 700; margin-left: 0.5rem; }
 pre { white-space: pre-wrap; word-break: break-word; }

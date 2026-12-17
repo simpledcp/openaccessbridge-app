@@ -61,11 +61,17 @@ const (
 	// SettingStaffInterfacePrevious is the port that stays open until somebody
 	// has signed in through the new one, so a wrong choice locks nobody out.
 	SettingStaffInterfacePrevious = "staff_interface_previous"
-	SettingActiveProfile          = "active_firewall_profile"
-	SettingSetupComplete          = "setup_complete"
-	SettingAdminBindAddr          = "admin_bind_addr"
-	SettingPatronBindAddr         = "patron_bind_addr"
-	SettingSupportMode            = "support_mode"
+	// SettingStaffOnPatronPort is "true" once somebody agreed, on the setup page, to
+	// put the admin pages on the patrons' port (D52).
+	SettingStaffOnPatronPort = "staff_on_patron_port"
+	// SettingOnePort is "true" once somebody agreed, on the setup page, to the cinema
+	// server and the patrons using one port (D53).
+	SettingOnePort        = "one_port"
+	SettingActiveProfile  = "active_firewall_profile"
+	SettingSetupComplete  = "setup_complete"
+	SettingAdminBindAddr  = "admin_bind_addr"
+	SettingPatronBindAddr = "patron_bind_addr"
+	SettingSupportMode    = "support_mode"
 	// §9.4 signed offline updates. The trust store holds PUBLIC keys only, as
 	// "<id>:<base64 ed25519 public key>" entries separated by whitespace or
 	// commas — this appliance verifies signatures and can never make one.

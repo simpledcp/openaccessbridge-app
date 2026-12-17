@@ -138,6 +138,12 @@ func securityChecks(st model.SystemReadiness) []model.PreShowCheck {
 	default:
 		admin.State, admin.Detail = model.CheckNotRun, "nothing measured the admin surface's reachability"
 	}
+	if st.StaffPort.OnPatronPort {
+		// Still a failed check, and said so, but one this venue chose (D52).
+		admin.Blocking = false
+		admin.Detail = "staff and patrons share a port, as chosen on the setup page; only the password keeps patrons out"
+		admin.Remedy = "Use a long admin password and a patron Wi-Fi with a password of its own, or give staff another port."
+	}
 
 	creds := model.PreShowCheck{
 		ID: "no_default_credentials", Title: "No default admin credentials", Section: "§8.1",
@@ -442,6 +448,13 @@ func staffChecks(st model.SystemReadiness, portLabel string) []model.PreShowChec
 			"surface. The appliance's own check answers for its BINDING; only this one answers for " +
 			"what the network actually permits.",
 	}
+	if st.StaffPort.OnPatronPort {
+		adminHidden.Title = "The admin address asks a patron's phone for a password"
+		adminHidden.Detail = "Staff and patrons share a port here. On the same phone, try the admin address. It must ask for " +
+			"a name and password, and show nothing without them."
+		adminHidden.Remedy = "If it opens, the phone may have the password saved. If it does not, take the appliance out of " +
+			"service for this show."
+	}
 	cable := model.PreShowCheck{
 		ID: "theater_cable_in_the_labelled_port", Title: "The theater-side cable is in the labelled port",
 		Section: "§8.5", Source: model.SourceStaff, Blocking: false,
@@ -467,7 +480,18 @@ func staffChecks(st model.SystemReadiness, portLabel string) []model.PreShowChec
 		Remedy: "A patron with no usable device has no access, whatever this appliance reports. Wired " +
 			"headphones matter for HI specifically: Bluetooth adds 100-300 ms on top of the budget.",
 	}
-	return []model.PreShowCheck{patronNet, adminHidden, cable, loaner}
+	checks := []model.PreShowCheck{patronNet, adminHidden, cable, loaner}
+	if st.OnePort {
+		checks = append(checks, model.PreShowCheck{
+			ID: "cinema_server_hidden_from_patrons", Title: "A patron's phone cannot open the cinema server",
+			Section: "§9.1", Source: model.SourceStaff, Blocking: true,
+			Detail: "This appliance uses one port for everything, so only the Wi-Fi access point keeps patrons away from " +
+				"the cinema server. On a phone on the patron Wi-Fi, type the cinema server's address into the browser. It must not load.",
+			Remedy: "If it loads, change the access point's guest settings so that phones can reach nothing except this " +
+				"appliance, and do not let patrons join until it stops loading.",
+		})
+	}
+	return checks
 }
 
 func passFail(ok bool) model.CheckState {

@@ -8,6 +8,11 @@ package web
 // listener only connections that arrived on that port (netport.Listen), the
 // ruleset admits only that port (internal/security/firewall), and the listener
 // closes when the port turns out to be on the patrons' or the theater's network.
+//
+// The exception is a box without a port to spare (D52). Somebody can agree, on the
+// setup page, to put the admin pages on the patrons' port. The password is then the
+// only boundary, so the pages do not open there until one exists. On a box with one
+// port, that port is the cinema server's as well (D53).
 
 import (
 	"context"
@@ -111,19 +116,23 @@ func (p *StaffPorts) FirewallInterfaces() []string {
 	return append([]string(nil), p.admitted...)
 }
 
-// refuseStaffPort says why a port may not carry the admin pages, or "".
-func refuseStaffPort(ports []netport.Port, name, theater, client string) string {
-	switch name {
-	case client:
-		return name + " is the patron port. Staff need a port of their own, which patrons are not connected to."
-	case theater:
-		return name + " is the cinema server port. Staff need a port of their own."
+// refuseStaffPort says why a port may not carry the admin pages, or "". shared
+// allows the patrons' own port.
+func refuseStaffPort(ports []netport.Port, name, theater, client string, shared bool) string {
+	switch {
+	case name == theater && name != client:
+		return name + " is the cinema server port. Staff need another one."
+	case name == client && !shared:
+		return name + " is the patron port. Choose another port for staff, or tick the box that lets staff and patrons share it."
 	}
 	p, ok := netport.Find(ports, name)
 	if !ok {
 		return "The appliance has no network port called " + name + ". If it is a plug-in adapter, check that it is plugged in."
 	}
 	for _, other := range []struct{ name, what string }{{client, "patron"}, {theater, "cinema server"}} {
+		if other.name == name {
+			continue
+		}
 		if q, ok := netport.Find(ports, other.name); ok {
 			if shared, yes := netport.SharedNetwork(p, q); yes {
 				return name + " and the " + other.what + " port (" + other.name + ") are both on the network " + shared +
@@ -142,6 +151,8 @@ func (p *StaffPorts) Reconcile() {
 	previous, _, _ := p.opts.Store.GetSetting(config.SettingStaffInterfacePrevious)
 	theater, _, _ := p.opts.Store.GetSetting(config.SettingTheaterInterface)
 	client, _, _ := p.opts.Store.GetSetting(config.SettingClientInterface)
+	agreed, _, _ := p.opts.Store.GetSetting(config.SettingStaffOnPatronPort)
+	hasPassword, _ := p.opts.Store.HasAnyAdminCredential()
 	ports, listErr := p.opts.Ports()
 
 	p.mu.Lock()
@@ -153,8 +164,20 @@ func (p *StaffPorts) Reconcile() {
 		if listErr != nil {
 			return "The appliance could not read its own network ports: " + listErr.Error()
 		}
-		if why := refuseStaffPort(ports, name, theater, client); why != "" {
+		// The previous port may have another job only if it had that job while staff
+		// used it, and it has to last until the new one is proven.
+		checked := theater
+		if name == previous && name == theater {
+			checked, st.OnTheaterPort = "", name != client
+		}
+		if why := refuseStaffPort(ports, name, checked, client, agreed == "true" || name == previous); why != "" {
 			return why
+		}
+		if name == client {
+			if !hasPassword {
+				return "Create the admin password first. Until then anybody on the patron network could create it."
+			}
+			st.OnPatronPort = true
 		}
 		port, _ := netport.Find(ports, name)
 		admitted = append(admitted, name)
@@ -289,18 +312,35 @@ func (p *StaffPorts) proven(r *http.Request) {
 	p.opts.OnChange()
 }
 
-// Assign stores which port does which job. staff nil leaves the staff port as it
-// is and "" turns it off. The error is written for the person at the page.
-func (p *StaffPorts) Assign(r *http.Request, theater, client string, staff *string) error {
+// portChoice is step 2 of the setup page.
+type portChoice struct {
+	theater, client string
+	// staff nil leaves the staff port as it is and "" turns it off.
+	staff *string
+	// shared: staff may use the patrons' port (D52).
+	shared bool
+	// onePort is "true" when theater and client are one port by agreement (D53).
+	onePort string
+}
+
+// Assign stores which port does which job. The error is written for the person at
+// the page.
+func (p *StaffPorts) Assign(r *http.Request, c portChoice) error {
+	theater, client, shared := c.theater, c.client, c.shared
 	old, via := p.Configured(), arrivedOn(r)
+	oldClient, _, _ := p.opts.Store.GetSetting(config.SettingClientInterface)
+	oldTheater, _, _ := p.opts.Store.GetSetting(config.SettingTheaterInterface)
+	newJob := func(name string) bool {
+		return name == theater && name != oldTheater || name == client && name != oldClient
+	}
 	want := old
-	if staff != nil {
-		want = *staff
+	if c.staff != nil {
+		want = *c.staff
 	}
 	if via != "" {
 		// Whoever is here came in through a staff port, and has no other way in.
 		switch {
-		case via == theater || via == client:
+		case newJob(via) && !(shared && want == via && via == client):
 			return errors.New("You are connected through " + via + " right now, so giving it another job would cut you off. " +
 				"Move the staff port first, open this page through the new port, then come back to " + via + ".")
 		case want == "":
@@ -312,30 +352,45 @@ func (p *StaffPorts) Assign(r *http.Request, theater, client string, staff *stri
 		if err != nil {
 			return errors.New("The appliance could not read its own network ports: " + err.Error())
 		}
-		if why := refuseStaffPort(ports, want, theater, client); why != "" {
+		if why := refuseStaffPort(ports, want, theater, client, shared); why != "" {
 			return errors.New(why)
 		}
+		if ok, _ := p.opts.Store.HasAnyAdminCredential(); want == client && !ok {
+			return errors.New("Create the admin password in step 1 first. Until then anybody on the patron network could create it.")
+		}
+	}
+	// Agreement is for this choice of ports. Choosing separate ones withdraws it.
+	agreed := ""
+	if shared && want != "" && want == client {
+		agreed = "true"
+	}
+	// Keep the last port known to work until the new one is proven. If the current
+	// one never was, that is still the one before it. A port that is given another
+	// job now is not kept.
+	previous, _, _ := p.opts.Store.GetSetting(config.SettingStaffInterfacePrevious)
+	if previous == "" && want != old {
+		previous = old
+	}
+	if want == "" || previous == want || newJob(previous) {
+		previous = ""
+	}
+	if err := p.opts.Store.PutSetting(config.SettingStaffInterfacePrevious, previous); err != nil {
+		return err
 	}
 	if want != old {
-		// Keep the last port known to work until the new one is proven. If the
-		// current one never was, that is still the one before it.
-		previous, _, _ := p.opts.Store.GetSetting(config.SettingStaffInterfacePrevious)
-		if previous == "" {
-			previous = old
-		}
-		if want == "" || previous == want || previous == theater || previous == client {
-			previous = ""
-		}
 		stored := want
 		if stored == "" {
 			stored = config.StaffInterfaceNone
 		}
-		if err := p.opts.Store.PutSetting(config.SettingStaffInterfacePrevious, previous); err != nil {
-			return err
-		}
 		if err := p.opts.Store.PutSetting(config.SettingStaffInterface, stored); err != nil {
 			return err
 		}
+	}
+	if err := p.opts.Store.PutSetting(config.SettingStaffOnPatronPort, agreed); err != nil {
+		return err
+	}
+	if err := p.opts.Store.PutSetting(config.SettingOnePort, c.onePort); err != nil {
+		return err
 	}
 	if err := p.opts.Store.PutSetting(config.SettingTheaterInterface, theater); err != nil {
 		return err
@@ -354,6 +409,10 @@ type networkPorts struct {
 	Theater string         `json:"theater"`
 	Client  string         `json:"client"`
 	Staff   string         `json:"staff"`
+	// Shared: staff were allowed onto the patrons' port (D52).
+	Shared bool `json:"shared"`
+	// OnePort: the cinema server and the patrons may share one (D53).
+	OnePort bool `json:"one_port"`
 	// Via is the port this very page was opened through, "" at the appliance.
 	Via       string                `json:"via"`
 	StaffPort model.StaffPortStatus `json:"staff_port"`
@@ -370,6 +429,10 @@ func (s *Server) handleNetworkPorts(w http.ResponseWriter, r *http.Request) {
 		Via: arrivedOn(r), StaffPort: s.deps.StaffPorts.Status(),
 	}
 	out.Theater, _, _ = s.deps.Store.GetSetting(config.SettingTheaterInterface)
+	agreed, _, _ := s.deps.Store.GetSetting(config.SettingStaffOnPatronPort)
+	out.Shared = agreed == "true"
+	onePort, _, _ := s.deps.Store.GetSetting(config.SettingOnePort)
+	out.OnePort = onePort == "true"
 	out.Client, _, _ = s.deps.Store.GetSetting(config.SettingClientInterface)
 	writeJSON(w, out)
 }

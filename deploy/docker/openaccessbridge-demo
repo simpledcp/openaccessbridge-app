@@ -61,7 +61,7 @@ start() { "$@" & pids+=("$!"); }
 start helper openaccessbridge-firewall "${FIREWALL_ARGS[@]}"
 start unpriv openaccessbridge-media --socket-dir="$RT" --synthetic="$SYNTHETIC"
 start unpriv openaccessbridge-core --config="$ST/config.db" --socket-dir="$RT" \
-  --patron-bind="$PATRON_BIND" --admin-bind="$ADMIN_BIND" --demo="$DEMO"
+  --patron-bind="$PATRON_BIND" --admin-bind="$ADMIN_BIND" --staff-iface="${OAB_STAFF_IFACE:-}" --demo="$DEMO"
 
 stop_all() { kill -TERM "${pids[@]}" 2>/dev/null || true; }
 trap stop_all TERM INT

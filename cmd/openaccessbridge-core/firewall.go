@@ -144,6 +144,7 @@ func (c *firewallClient) verifyPosture(facts model.PostureFacts) verify.Report {
 		Profile:                  facts.Profile,
 		TheaterIface:             facts.TheaterIface,
 		ClientIface:              facts.ClientIface,
+		OnePort:                  facts.OnePort,
 		TheaterAllowlist:         facts.TheaterAllowlist,
 		AdminReachableFromPatron: facts.AdminReachableFromPatron,
 		DefaultCredentials:       facts.DefaultCredentials,

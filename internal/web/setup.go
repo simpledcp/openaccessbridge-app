@@ -188,30 +188,43 @@ func (s *Server) handleSetupCredentials(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleSetupNetwork(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TheaterIface, ClientIface string
+		// OnePort is the ticked box that allows those two to be one (D53).
+		OnePort bool
 		// StaffIface is the port staff open these pages through (D50). Absent
 		// leaves it alone; empty turns it off.
 		StaffIface *string
+		// StaffSharesPatronPort is the ticked box that allows both to be one (D52).
+		StaffSharesPatronPort bool
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	if body.TheaterIface == "" || body.ClientIface == "" {
-		http.Error(w, "both interfaces required", http.StatusBadRequest)
+		http.Error(w, "Choose a port for the cinema server and one for patrons. If this box has only one, choose it for both.", http.StatusBadRequest)
 		return
 	}
+	onePort := ""
 	if body.TheaterIface == body.ClientIface {
-		http.Error(w, "theater and client interfaces must differ", http.StatusBadRequest)
-		return
+		if !body.OnePort {
+			http.Error(w, body.ClientIface+" is chosen for both the cinema server and patrons. Choose another port for one of them, "+
+				"or tick the box that lets everything share one port.", http.StatusBadRequest)
+			return
+		}
+		onePort = "true"
 	}
 	if s.deps.StaffPorts != nil {
-		if err := s.deps.StaffPorts.Assign(r, body.TheaterIface, body.ClientIface, body.StaffIface); err != nil {
+		if err := s.deps.StaffPorts.Assign(r, portChoice{
+			theater: body.TheaterIface, client: body.ClientIface, staff: body.StaffIface,
+			shared: body.StaffSharesPatronPort, onePort: onePort,
+		}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, s.setup.State())
 		return
 	}
+	_ = s.deps.Store.PutSetting(config.SettingOnePort, onePort)
 	_ = s.deps.Store.PutSetting(config.SettingTheaterInterface, body.TheaterIface)
 	_ = s.deps.Store.PutSetting(config.SettingClientInterface, body.ClientIface)
 	writeJSON(w, s.setup.State())

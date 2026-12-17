@@ -54,10 +54,19 @@ type Config struct {
 	// AdminPort is the admin/setup UI port; defaults to DefaultAdminPort when zero.
 	AdminPort int
 	// StaffIfaces are the ports staff reach the admin surface on (§8.4 "a separate
-	// wired admin port", D50). They are neither zone: a name that is also the
-	// theater or the client interface is refused, in every profile. Normally one;
-	// two while the staff port is being moved and the new one is not proven yet.
+	// wired admin port", D50). A name that is also the theater interface is refused,
+	// in every profile, and so is the client interface unless StaffOnPatronPort.
+	// Normally one; two while the staff port is being moved and the new one is not
+	// proven yet.
 	StaffIfaces []string
+	// StaffOnPatronPort allows ClientIface among StaffIfaces (D52).
+	StaffOnPatronPort bool
+	// StaffOnTheaterPort allows TheaterIface among them: only while staff move off a
+	// port that everything shared until now (D53).
+	StaffOnTheaterPort bool
+	// OnePort allows TheaterIface and ClientIface to be one (D53). The forward chain
+	// still accepts nothing.
+	OnePort bool
 	// SupportEgress is the §9.4 support window, present only while a support
 	// session is open. Nil means no window, which is the default and the state
 	// the appliance spends its life in.
@@ -286,8 +295,8 @@ func validate(cfg Config) (allowlist, error) {
 	if strings.TrimSpace(cfg.ClientIface) == "" {
 		return none, errors.New("firewall: ClientIface is required")
 	}
-	if cfg.TheaterIface == cfg.ClientIface {
-		return none, fmt.Errorf("firewall: theater and client interfaces must differ (both %q); the zones are never joined", cfg.TheaterIface)
+	if cfg.TheaterIface == cfg.ClientIface && !cfg.OnePort {
+		return none, fmt.Errorf("firewall: theater and client interfaces are both %q, and sharing one port was not agreed to", cfg.TheaterIface)
 	}
 	// Interface names are emitted into the ROOT-applied nftables ruleset, so they
 	// are validated against the kernel IFNAMSIZ limit and a safe charset before
@@ -302,8 +311,8 @@ func validate(cfg Config) (allowlist, error) {
 		if err := validIface(name); err != nil {
 			return none, fmt.Errorf("firewall: staff port %w", err)
 		}
-		if name == cfg.ClientIface || name == cfg.TheaterIface {
-			return none, fmt.Errorf("firewall: the staff port %q is also the patron or theater interface; admin needs a port of its own", name)
+		if name == cfg.ClientIface && !cfg.StaffOnPatronPort || name == cfg.TheaterIface && name != cfg.ClientIface && !cfg.StaffOnTheaterPort {
+			return none, fmt.Errorf("firewall: the staff port %q is also the patron or theater interface, and sharing it was not agreed to", name)
 		}
 	}
 	if len(cfg.StaffIfaces) > 0 && !validPort(adminPort(cfg)) {

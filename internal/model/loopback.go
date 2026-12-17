@@ -24,6 +24,9 @@ type PostureFacts struct {
 	// both set, the helper's pass also runs the route/DNS assertions.
 	TheaterIface string `json:"theater_iface,omitempty"`
 	ClientIface  string `json:"client_iface,omitempty"`
+	// OnePort: the two are the same port because somebody chose that (D53). The
+	// pass still says they are not separated, without blocking.
+	OnePort bool `json:"one_port,omitempty"`
 	// TheaterAllowlist is the configured cinema-server allowlist the theater-side
 	// reachable scope is measured against.
 	TheaterAllowlist         []string `json:"theater_allowlist,omitempty"`

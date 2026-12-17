@@ -25,6 +25,12 @@ type StaffPortStatus struct {
 	// Previous is the port in use before a change, kept open until somebody has
 	// signed in through Interface.
 	Previous string `json:"previous,omitempty"`
+	// OnPatronPort: patrons' devices can reach the sign-in page, because somebody
+	// chose that on the setup page (D52).
+	OnPatronPort bool `json:"on_patron_port"`
+	// OnTheaterPort: staff are moving off a port everything shared, and it stays open
+	// until the new one is proven (D53).
+	OnTheaterPort bool `json:"on_theater_port,omitempty"`
 }
 
 // Warning codes (§8.3). Each maps to a condition that flips a loud alert.
@@ -373,6 +379,9 @@ type SystemReadiness struct {
 	// showed only AdminIsolated would say "isolated: yes" about the exact
 	// situation §8.4 wrote the banner for.
 	AdminOnPatronNet Tri `json:"admin_reachable_from_patron,omitempty"`
+
+	// OnePort: the cinema server and the patrons share one port, by choice (D53).
+	OnePort bool `json:"one_port"`
 
 	// StaffPort is how staff reach this page over the network (D50).
 	StaffPort StaffPortStatus `json:"staff_port"`

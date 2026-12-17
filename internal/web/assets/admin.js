@@ -503,7 +503,8 @@
         : row("SSH disabled", "NOT MEASURED", STATE_WARN,
             "nothing could read this host's listening sockets, so it is unknown whether SSH is a way in"),
       row("Theater interface", s.theater_interface || "not configured", s.theater_interface ? null : STATE_WARN),
-      row("Client interface", s.client_interface || "not configured", s.client_interface ? null : STATE_WARN),
+      row("Client interface", s.client_interface || "not configured", s.client_interface && !s.one_port ? null : STATE_WARN,
+        s.one_port ? "shared with the cinema server: only the Wi-Fi access point keeps phones away from it" : ""),
       // §6.7 / D27. Two different facts, deliberately in one row: which network
       // ICE gathering is CONFINED to, and which networks the last patron to join
       // was really offered. A phone told to try an address it cannot route to
@@ -526,7 +527,8 @@
   function staffPortRow(p) {
     if (!p.interface) return row("Staff port", "none", null, "these pages open only on the appliance itself");
     if (!p.open) return row("Staff port", p.interface + " — closed", STATE_WARN, p.problem || "not open yet");
-    return row("Staff port", p.interface, STATE_OK, p.url +
+    return row("Staff port", p.interface + (p.on_patron_port ? " — shared with patrons" : ""),
+      p.on_patron_port ? STATE_WARN : STATE_OK, p.url +
       (p.previous ? " — " + p.previous + " also stays open until somebody signs in through " + p.interface : ""));
   }
 
@@ -722,28 +724,54 @@
    * wanting to open the house. Staff steps are labelled as theirs: the appliance
    * has no idea whether they were done and must never look as though it does. */
   function renderChecklist(cl) {
-    var rows = (cl.checks || []).map(function (c) {
-      var state = c.state === "pass" ? STATE_OK
-        : c.state === "fail" ? STATE_BAD
-        : STATE_WARN;
-      var label = c.state === "pass" ? "PASS"
-        : c.state === "fail" ? "FAIL"
-        : c.state === "unmeasurable" ? "CANNOT BE CHECKED HERE"
-        : "NOT CHECKED";
-      if (c.source === "staff") label += " — staff step";
-      if (c.blocking && c.state !== "pass") label += " · BLOCKING";
-      var note = c.detail;
-      if (c.state !== "pass" && c.remedy) note += " — " + c.remedy;
-      return row(c.title, label, state, note);
+    var lists = { attention: [], staff: [], passed: [] };
+    (cl.checks || []).forEach(function (c) {
+      var passed = c.state === "pass", staff = c.source === "staff";
+      lists[passed ? "passed" : staff ? "staff" : "attention"].push({
+        title: c.title, blocking: c.blocking && !passed, staff: staff,
+        label: passed ? "PASS"
+          : staff ? "YOUR STEP"
+          : c.state === "fail" ? "FAIL"
+          : c.state === "unmeasurable" ? "CANNOT BE CHECKED HERE"
+          : "NOT CHECKED",
+        state: passed ? STATE_OK : c.state === "fail" ? STATE_BAD : STATE_WARN,
+        detail: c.detail, remedy: passed ? "" : c.remedy
+      });
     });
-    dl(el("checklist-detail"), rows);
+    lists.attention.sort(function (a, b) { return (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0); });
+    checks("attention", lists.attention, "Needs attention");
+    checks("staff", lists.staff, "For you to check");
+    checks("passed", lists.passed, "Passed");
     var summary = cl.appliance_ready
-      ? "Every blocking check this appliance can make is passing."
-      : "NOT READY: " + (cl.blocking_problems || []).join(", ");
+      ? "Every check that must pass before a show is passing."
+      : "NOT READY: " + (cl.blocking_problems || []).length + " check(s) must pass before the show.";
     /* The appliance's verdict must never be read as "the room is ready". */
     summary += " " + (cl.staff_steps_outstanding || 0) +
-      " step(s) above are yours; the appliance does not know whether they were done.";
+      " step(s) are yours; this box does not know whether they were done.";
     el("checklist-summary").textContent = summary;
+  }
+
+  function checks(which, items, title) {
+    var list = document.getElementById("checklist-" + which);
+    var heading = document.getElementById("checklist-" + which + "-title");
+    heading.textContent = title + " (" + items.length + ")";
+    heading.parentNode.hidden = !items.length;
+    list.innerHTML = "";
+    items.forEach(function (c) {
+      var li = document.createElement("li");
+      var add = function (tag, cls, text) {
+        if (!text) return;
+        var n = document.createElement(tag);
+        n.className = cls;
+        n.textContent = text;
+        li.appendChild(n);
+      };
+      add("span", "tag " + c.state, c.label + (c.blocking && !c.staff ? " · MUST PASS" : ""));
+      add("strong", "", c.title);
+      add("p", "", c.detail);
+      add("p", "muted", c.remedy);
+      list.appendChild(li);
+    });
   }
 
   /* §9.4. The distinction this renderer exists to hold: an open window is not a
@@ -914,7 +942,7 @@
       .catch(function () {
         el("checklist-summary").textContent =
           "The pre-show checklist is not answering; check openaccessbridge-core.";
-        dl(el("checklist-detail"), []);
+        ["attention", "staff", "passed"].forEach(function (w) { checks(w, [], ""); });
       });
   }
 

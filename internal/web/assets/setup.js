@@ -56,7 +56,7 @@
   var touched = false;
 
   function portLabel(p, via) {
-    var facts = [p.wireless ? "Wi‑Fi" : "", p.connected ? "connected" : (p.wireless ? "not joined" : "no cable"),
+    var facts = [p.vpn ? "VPN" : p.wireless ? "Wi‑Fi" : "", p.connected ? "connected" : (p.wireless ? "not joined" : "no cable"),
       (p.addresses || []).map(function (a) { return a.split("/")[0]; }).join(", ") || "no address",
       p.name === via ? "you are using this one" : ""];
     return p.name + " — " + facts.filter(Boolean).join(", ");
@@ -73,6 +73,26 @@
     }
     sel.value = keep;
   }
+  // Each agreement belongs to one port, so choosing another one asks again.
+  var agreed = { "net-share": null, "net-one": null };
+  function value(id) { return document.getElementById(id).value; }
+  function showSharing(saved) {
+    var client = value("net-client"), staff = client !== "" && client === value("net-staff");
+    var one = client !== "" && client === value("net-theater");
+    Object.keys(agreed).forEach(function (id) {
+      if (saved) agreed[id] = saved[id];
+      document.getElementById(id).checked = client !== "" && agreed[id] === client;
+    });
+    document.getElementById("one-box").hidden = !one;
+    document.getElementById("one-staff").hidden = !staff;
+    document.getElementById("share-box").hidden = one || !staff; // the one-port box covers both
+  }
+  Object.keys(agreed).forEach(function (id) {
+    document.getElementById(id).addEventListener("change", function () {
+      touched = true;
+      agreed[id] = this.checked ? value("net-client") : null;
+    });
+  });
   function showStaffPort(d) {
     var st = d.staff_port, el = document.getElementById("staff-state");
     el.className = "";
@@ -105,22 +125,32 @@
       if (!r.ok) throw new Error();
       return r.json();
     }).then(function (d) {
+      // A box with one port has one possible answer, so it is filled in.
+      var sockets = d.ports.filter(function (p) { return !p.vpn; });
+      if (!d.theater && !d.client && sockets.length === 1) {
+        d.theater = d.client = sockets[0].name;
+        d.staff = d.staff || sockets[0].name;
+      }
       fillPicker(PICKERS.theater, d.ports, d.theater, d.via, "choose a port");
       fillPicker(PICKERS.client, d.ports, d.client, d.via, "choose a port");
       fillPicker(PICKERS.staff, d.ports, d.staff, d.via, "none — only on the appliance itself");
+      showSharing(touched ? null : { "net-share": d.shared ? d.client : null, "net-one": d.one_port ? d.client : null });
       showStaffPort(d);
     }).catch(function () {
       document.getElementById("staff-state").textContent = "The network ports could not be read.";
     });
   }
   Object.keys(PICKERS).forEach(function (k) {
-    document.getElementById(PICKERS[k]).addEventListener("change", function () { touched = true; });
+    document.getElementById(PICKERS[k]).addEventListener("change", function () { touched = true; showSharing(null); });
   });
   document.getElementById("net-save").addEventListener("click", function () {
     var saving = post("/api/admin/setup/network", {
       theaterIface: document.getElementById("net-theater").value,
       clientIface: document.getElementById("net-client").value,
       staffIface: document.getElementById("net-staff").value,
+      onePort: document.getElementById("net-one").checked,
+      staffSharesPatronPort: document.getElementById(
+        value("net-client") === value("net-theater") ? "net-one" : "net-share").checked,
     });
     handle(saving, "network");
     saving.then(function (r) { if (r.ok) { touched = false; refreshPorts(); } }, function () {});

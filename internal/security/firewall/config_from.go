@@ -44,6 +44,10 @@ type Inputs struct {
 	AdminPort int
 	// StaffIfaces are the ports staff reach the admin surface on (D50).
 	StaffIfaces []string
+	// StaffOnPatronPort: one of them is the patrons' port, by choice (D52).
+	StaffOnPatronPort bool
+	// StaffOnTheaterPort and OnePort: see Config (D53).
+	StaffOnTheaterPort, OnePort bool
 	// WebRTCPortRange overrides DefaultWebRTCPortRange when non-empty.
 	WebRTCPortRange string
 	// PatronWebPorts overrides DefaultPatronWebPorts when non-empty.
@@ -103,6 +107,9 @@ func ConfigFromInputs(in Inputs) Config {
 		AdminOnClientIface: in.AdminOnClientIface,
 		AdminPort:          in.AdminPort,
 		StaffIfaces:        in.StaffIfaces,
+		StaffOnPatronPort:  in.StaffOnPatronPort,
+		StaffOnTheaterPort: in.StaffOnTheaterPort,
+		OnePort:            in.OnePort,
 	}
 }
 

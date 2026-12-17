@@ -121,6 +121,9 @@ type Config struct {
 	// about them.
 	TheaterIface string
 	ClientIface  string
+	// OnePort: both are one port by choice (D53), so that is warned about and does
+	// not block. Any other way of joining the zones still does.
+	OnePort bool
 	// TheaterAllowlist is the configured cinema server / media-block IP(s). It is
 	// what "theater-side reachable scope == allowlist only" is measured against.
 	TheaterAllowlist []string
@@ -283,10 +286,17 @@ func Run(cfg Config) Report {
 		if rt.unreadable != "" {
 			msg = "Zone separation could not be confirmed: " + rt.unreadable
 		}
+		// The two zones are never joined in ANY profile (§9.1), so this is critical
+		// regardless of the deployment posture, unless it was agreed to (D53).
+		severity := model.SeverityCritical
+		if cfg.OnePort && cfg.TheaterIface == cfg.ClientIface {
+			severity = model.SeverityWarning
+			msg = "Patrons' phones are on the same network as the cinema server, because this appliance uses one port for " +
+				"everything. The appliance cannot keep them apart. Set the Wi-Fi access point so that guests can reach " +
+				"nothing except this appliance."
+		}
 		warnings = append(warnings, model.Warning{
-			// The two zones are never joined in ANY profile (§9.1), so this is
-			// critical regardless of the deployment posture.
-			Code: model.WarnSharedInterface, Message: msg, Severity: model.SeverityCritical,
+			Code: model.WarnSharedInterface, Message: msg, Severity: severity,
 		})
 	}
 	if rt.scopeChecked && !rt.theaterScopeAllowlistOnly && scopeAssertionApplies(cfg.Profile) {
