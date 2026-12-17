@@ -67,7 +67,10 @@ machine, and exactly what is needed to clear it. Per the kickoff: these are
   minutes when the film was started), so a quiet link has to be dropped and redialed.
   The connector is built on this (D51) and ran a whole film on 2026-12-17. The raw
   recording is on the dev host in `~/.cache/oab-acsp/`, not in the repository.
-  **Still to see:** pause and seek, two films in one playlist, a list with several
+  **Seen 2026-12-17:** pause, skip and resume (D54). A film with no caption track: the
+  server connects and takes a lease, and sends no list, output mode or position at
+  all, so it cannot be told from an idle server; phones get the welcome line.
+  **Still to see:** two films in one playlist, a list with several
   reels (whether `TimelineOffset` counts frames), encrypted captions, and any other
   server family.
 
