@@ -45,7 +45,9 @@ type welcome struct {
 	hub *fanout.Hub
 	// uncaptioned reports a film whose caption list arrived and is empty.
 	uncaptioned func() bool
-	now         func() time.Time
+	// paused reports a film standing partway through: phones say so instead (D54).
+	paused func() bool
+	now    func() time.Time
 
 	mu sync.Mutex
 	// playing is the server's last word. Losing the link does not change it: with a
@@ -55,8 +57,8 @@ type welcome struct {
 	showing bool
 }
 
-func newWelcome(hub *fanout.Hub, uncaptioned func() bool) *welcome {
-	return &welcome{hub: hub, uncaptioned: uncaptioned, now: time.Now, quiet: time.Now()}
+func newWelcome(hub *fanout.Hub, uncaptioned, paused func() bool) *welcome {
+	return &welcome{hub: hub, uncaptioned: uncaptioned, paused: paused, now: time.Now, quiet: time.Now()}
 }
 
 func (w *welcome) run(ctx context.Context) {
@@ -76,9 +78,17 @@ func (w *welcome) run(ctx context.Context) {
 }
 
 func (w *welcome) step() {
-	none := w.uncaptioned()
+	none, paused := w.uncaptioned(), w.paused()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if paused && !none {
+		w.quiet = w.now()
+		if w.showing {
+			w.stopLocked()
+			w.hub.PublishStatus(model.PatronCaptionPaused)
+		}
+		return
+	}
 	if !w.showing && (w.playing && !none || w.now().Sub(w.quiet) < welcomeAfter) {
 		return
 	}

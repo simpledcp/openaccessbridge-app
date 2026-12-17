@@ -186,7 +186,13 @@ func (c *Controller) UpdateTimeline(posMS int64) {
 // Pause freezes captions.
 func (c *Controller) Pause() {
 	c.applyTimeline(func(e *timing.Engine) { e.Pause() })
-	c.hub.PublishStatus(model.PatronCaptionWaiting)
+	c.hub.PublishStatus(model.PatronCaptionPaused)
+}
+
+// Hold shows what belongs at posMS and stays there until Play.
+func (c *Controller) Hold(posMS int64) {
+	c.applyTimeline(func(e *timing.Engine) { e.Hold(posMS) })
+	c.hub.PublishStatus(model.PatronCaptionActive)
 }
 
 // Resume continues captions.

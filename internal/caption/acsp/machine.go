@@ -93,16 +93,20 @@ type Machine struct {
 	observedFamily string
 	loader         *resolver.Loader
 	clock          func() time.Time
-	log            *logging.Logger
-	expFP          string
-	expScreen      string
-	prefLng        []string
-	warnFr         float64
-	onState        func(model.CaptionLinkState)
-	onWarn         func(model.Warning)
-	onHeal         func()
-	eagerN         int
-	fetchTO        time.Duration
+	// held is a start announced and not yet seen to happen, see start.go.
+	held *heldStart
+	// off follows the position while captions are switched off, see start.go.
+	off       offTrack
+	log       *logging.Logger
+	expFP     string
+	expScreen string
+	prefLng   []string
+	warnFr    float64
+	onState   func(model.CaptionLinkState)
+	onWarn    func(model.Warning)
+	onHeal    func()
+	eagerN    int
+	fetchTO   time.Duration
 
 	state         model.ACSPState
 	server        string
@@ -410,13 +414,16 @@ func (m *Machine) applyTimeline(req Request) {
 	// controller purely from the timeline value and play state.
 	switch req.PlayState {
 	case PlayPlaying:
-		if m.state == model.StatePaused {
-			m.ctrl.Resume()
-		}
-		if m.state != model.StatePlaying {
-			m.ctrl.Play(req.TimelineMS)
-		} else {
+		switch {
+		case req.OutputIsTransport && (m.state != model.StatePlaying || m.held != nil):
+			m.startFrom(req)
+		case m.state == model.StatePlaying:
 			m.ctrl.UpdateTimeline(req.TimelineMS)
+		default:
+			if m.state == model.StatePaused {
+				m.ctrl.Resume()
+			}
+			m.ctrl.Play(req.TimelineMS)
 		}
 		m.logAnchor(req.TimelineMS)
 		m.advanceToPlaying()
@@ -428,7 +435,7 @@ func (m *Machine) applyTimeline(req Request) {
 		m.state = model.StateStopped
 	default:
 		// No play-state given: treat as a timeline re-anchor while playing.
-		if m.state == model.StatePlaying {
+		if m.state == model.StatePlaying && !req.OutputIsTransport {
 			m.ctrl.UpdateTimeline(req.TimelineMS)
 			m.logAnchor(req.TimelineMS)
 		}
@@ -440,6 +447,9 @@ func (m *Machine) applyTimeline(req Request) {
 	// segment covering this position and move the fetch-ahead window onto the reel
 	// now playing (§5.3).
 	m.syncContent(false)
+	if req.OutputIsTransport && req.PlayState == "" {
+		m.positionWhileOff(req.TimelineMS)
+	}
 	m.emitState()
 }
 
@@ -667,8 +677,13 @@ func (m *Machine) handleSetOutputMode(req Request) Response {
 	case model.OutputDisabled:
 		// Not just a relabeled status: the caption text itself stops going out.
 		m.blankOutput()
-		m.ctrl.SetPatronStatus(model.PatronCaptionNoCaptions)
+		if req.OutputIsTransport {
+			m.switchedOff()
+		} else {
+			m.ctrl.SetPatronStatus(model.PatronCaptionNoCaptions)
+		}
 	case model.OutputEnabled:
+		m.off = offTrack{}
 		if prev == model.OutputDisabled {
 			m.loadReels() // restore the window's cues; a repeat of "enabled" refetches nothing
 		}
@@ -713,6 +728,7 @@ func (m *Machine) purgeContent() {
 	// dashboard until the server re-anchors.
 	m.timelineMS = 0
 	m.playState = ""
+	m.held, m.off = nil, offTrack{}
 	m.loader.Purge()
 }
 
@@ -726,6 +742,7 @@ func (m *Machine) Tick() {
 	if !m.leaseActive {
 		return
 	}
+	m.releaseOverdueStart(now)
 	remaining := m.leaseDeadline.Sub(now)
 	if remaining <= 0 {
 		// Lease genuinely expired → blank captions, drop the show's content, and
@@ -1073,7 +1090,8 @@ func (m *Machine) Run(ctx context.Context, t Transport) error {
 			return ctx.Err()
 		case req := <-reqCh:
 			if req.PlayState == PlayPlaying && !req.Received.IsZero() {
-				req.TimelineMS += time.Since(req.Received).Milliseconds()
+				req.lagMS = time.Since(req.Received).Milliseconds()
+				req.TimelineMS += req.lagMS
 			}
 			resp := m.Handle(req)
 			_ = t.Send(ctx, resp)

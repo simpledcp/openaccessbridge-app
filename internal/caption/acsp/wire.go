@@ -71,6 +71,13 @@ type Request struct {
 	// Received is when the request arrived, if the transport knows. A position that
 	// waited behind a caption download is moved on by that much.
 	Received time.Time `json:"-"`
+	// lagMS is that much, already part of TimelineMS.
+	lagMS int64
+
+	// OutputIsTransport marks a server that has no play state of its own (D54).
+	// Captions switched on means playing, though up to 3 s before the picture moves;
+	// switched off means paused, cued up, or playing something uncaptioned.
+	OutputIsTransport bool `json:"-"`
 }
 
 // Response is the ACS→server reply.

@@ -44,6 +44,7 @@
   // Plain-language patron status copy (§7.2). Never technical.
   var STATUS_TEXT = {
     waiting_for_show: { msg: "Captions are waiting for the show to start.", cls: "waiting" },
+    paused: { msg: "The film is paused.", cls: "waiting" },
     temporarily_reconnecting: { msg: "Connection lost. Reconnecting…", cls: "waiting" },
     no_captions_for_content: { msg: "No captions for this part of the program.", cls: "" },
     unavailable: { msg: "Captions are not currently available. Please contact theater staff.", cls: "error" },

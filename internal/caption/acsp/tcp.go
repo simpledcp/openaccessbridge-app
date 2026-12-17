@@ -205,6 +205,7 @@ func (t *tcpTransport) decode(kind byte, body []byte) (req Request, reply []byte
 			return short()
 		}
 		req.Type = ReqSetOutputMode
+		req.OutputIsTransport = true
 		t.output = rest[0] != 0
 		req.OutputEnabled = BoolPtr(t.output)
 		text := "Output mode disabled"
@@ -217,6 +218,7 @@ func (t *tcpTransport) decode(kind byte, body []byte) (req Request, reply []byte
 			return short()
 		}
 		req.Type = ReqUpdateTimeline
+		req.OutputIsTransport = true
 		req.PlayoutID = playoutID(rest)
 		req.TimelineMS, err = unitsMS(rest[4:28])
 		if err != nil {

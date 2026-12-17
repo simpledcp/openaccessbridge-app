@@ -79,7 +79,7 @@ func (s *supervisor) followServer(ctx context.Context, addr string, initiation m
 		w := newWelcome(s.hub, func() bool {
 			st := s.machine.State()
 			return st.RPLLoaded && len(st.AvailableLanguages) == 0
-		})
+		}, func() bool { return s.machine.State().State == model.StatePaused })
 		s.welcome.Store(w)
 		defer s.welcome.Store(nil)
 		defer startStoppable(ctx, w.run)()

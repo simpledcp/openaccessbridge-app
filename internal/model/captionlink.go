@@ -37,6 +37,7 @@ type PatronCaptionStatus string
 const (
 	PatronCaptionActive       PatronCaptionStatus = "active"
 	PatronCaptionWaiting      PatronCaptionStatus = "waiting_for_show"
+	PatronCaptionPaused       PatronCaptionStatus = "paused"
 	PatronCaptionReconnecting PatronCaptionStatus = "temporarily_reconnecting"
 	PatronCaptionNoCaptions   PatronCaptionStatus = "no_captions_for_content"
 	PatronCaptionUnavailable  PatronCaptionStatus = "unavailable"
@@ -98,7 +99,9 @@ func (s CaptionLinkState) PatronStatus() PatronCaptionStatus {
 		return PatronCaptionActive
 	case StateReady, StateRPLReceived, StateTimelineActive, StateLeased, StateAnnounced, StateConnected:
 		return PatronCaptionWaiting
-	case StatePaused, StateStopped, StateShowChange:
+	case StatePaused:
+		return PatronCaptionPaused
+	case StateStopped, StateShowChange:
 		return PatronCaptionWaiting
 	case StateLeaseExpired:
 		// Lease genuinely expired: only now do we blank/declare unavailable

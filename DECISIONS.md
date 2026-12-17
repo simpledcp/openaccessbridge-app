@@ -2489,3 +2489,19 @@ are then the same network, which §9.1 forbids in every profile.
    that.
 5. A VLAN is still better where the switch and access point can do it: it counts as a
    second port.
+
+## D54 — A start counts when the picture moves, and captions off partway is a pause (§5.5)
+
+**Decided 2026-12-17**, from a pause and a skip on a Christie server. It sends no play
+state: captions on means playing, captions off means anything else.
+
+1. It announces a start up to 2.7 s before the picture moves, and captions ran early by
+   that much. They now stay at the start position until it repeats that position
+   (which it does as the film starts) or sends one that has moved. After 4 s without
+   either they run on from the start, so nothing is held back for good.
+2. Captions off while a film was playing, or is standing partway through, is a pause.
+   Phones say "The film is paused." and the welcome line stays away until the film is
+   unloaded. A film waiting at its first frame is still "waiting for the show".
+3. If the position keeps moving for 5 s with captions off, it is a film playing
+   without them, and phones say that.
+4. Servers that do send a play state are not affected.

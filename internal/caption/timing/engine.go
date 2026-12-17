@@ -171,6 +171,11 @@ func (e *Engine) Pause() {
 	e.fire(ev)
 }
 
+// Hold freezes at serverPosMS: a start that was announced but not yet seen.
+func (e *Engine) Hold(serverPosMS int64) {
+	e.transition("paused", 0, &serverPosMS)
+}
+
 // Resume re-anchors at the frozen position and continues.
 func (e *Engine) Resume() {
 	e.mu.Lock()

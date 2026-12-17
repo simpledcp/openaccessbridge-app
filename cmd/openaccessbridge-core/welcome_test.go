@@ -15,8 +15,8 @@ func TestWelcomeShowsOnlyWhileNothingCaptionedPlays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now, empty := time.Unix(1000, 0), false
-	w := newWelcome(hub, func() bool { return empty })
+	now, empty, paused := time.Unix(1000, 0), false, false
+	w := newWelcome(hub, func() bool { return empty }, func() bool { return paused })
 	w.now, w.quiet = func() time.Time { return now }, now
 	after := func(d time.Duration) string {
 		now = now.Add(d)
@@ -51,6 +51,20 @@ func TestWelcomeShowsOnlyWhileNothingCaptionedPlays(t *testing.T) {
 	}
 	if got := after(welcomeAfter); got != hello {
 		t.Fatalf("after the film: showing %q", got)
+	}
+	// Paused partway, however long. Unloading it starts the wait over.
+	output(true)
+	output(false)
+	paused = true
+	if got := after(time.Hour); got != "" {
+		t.Fatalf("shown over a paused film: %q", got)
+	}
+	paused = false
+	if got := after(welcomeAfter / 2); got != "" {
+		t.Fatalf("shown right after a paused film: %q", got)
+	}
+	if got := after(welcomeAfter); got != hello {
+		t.Fatalf("after the paused film was unloaded: showing %q", got)
 	}
 	// A film that plays with an empty caption list has no caption track either.
 	output(true)
